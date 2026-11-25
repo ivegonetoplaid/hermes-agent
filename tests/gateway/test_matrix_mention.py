@@ -227,8 +227,8 @@ async def test_dm_strips_full_mxid(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bare_mention_passes_empty_string(monkeypatch):
-    """A message that is only a mention should pass through as empty, not be dropped."""
+async def test_bare_mention_requests_catchup(monkeypatch):
+    """A message that is only a mention asks the bot to catch up and join in."""
     monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
     monkeypatch.delenv("MATRIX_FREE_RESPONSE_ROOMS", raising=False)
     monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
@@ -239,7 +239,7 @@ async def test_bare_mention_passes_empty_string(monkeypatch):
     await adapter._on_room_message(event)
     adapter.handle_message.assert_awaited_once()
     msg = adapter.handle_message.await_args.args[0]
-    assert msg.text == ""
+    assert msg.text == "Catch me up on the recent room conversation and join in."
 
 
 @pytest.mark.asyncio

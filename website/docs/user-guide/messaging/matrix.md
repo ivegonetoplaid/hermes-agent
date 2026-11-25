@@ -103,6 +103,9 @@ matrix:
   auto_thread: true               # Auto-create threads for responses (default: true)
   dm_mention_threads: false       # Create thread when @mentioned in DM (default: false)
   max_message_length: 15000       # Outbound chunk size in UTF-8 bytes (default and max: 15000)
+  history_backfill: true          # Recover recent room context when mentioned (default: true)
+  history_backfill_limit: 50      # Maximum messages scanned per mention (default: 50)
+  history_backfill_max_minutes: 30 # Maximum history age in minutes (default: 30)
 ```
 
 Or via environment variables:
@@ -119,6 +122,9 @@ MATRIX_AUTO_THREAD=true
 MATRIX_DM_MENTION_THREADS=false
 MATRIX_REACTIONS=true          # default: true — emoji reactions during processing
 MATRIX_ALLOW_ROOM_MENTIONS=false
+MATRIX_HISTORY_BACKFILL=true
+MATRIX_HISTORY_BACKFILL_LIMIT=50
+MATRIX_HISTORY_BACKFILL_MAX_MINUTES=30
 ```
 
 :::tip Disabling reactions
@@ -132,6 +138,34 @@ Hermes sends structured Matrix user mentions for explicit Matrix IDs such as `@a
 :::note
 If you are upgrading from a version that did not have `MATRIX_REQUIRE_MENTION`, the bot previously responded to all messages in rooms. To preserve that behavior, set `MATRIX_REQUIRE_MENTION=false`.
 :::
+
+#### Catch-up on mention
+
+In a shared room, an admitted `@mention` includes recent messages that mention
+gating kept out of the session. Hermes reads backwards from the mention to its
+own last reply, up to both configured caps, and supplies the result through the
+same ephemeral `channel_context` field used by Discord. DMs and unmentioned
+room traffic perform no history read.
+
+Each catch-up line names its sender and UTC time. A mention inside a Matrix
+thread reads only that thread. A bare mention means “catch me up and join in.”
+Up to four recent images are downloaded through the normal Matrix media path,
+so `MATRIX_MAX_MEDIA_BYTES` still applies.
+
+Fetched encrypted events are decrypted with the connected bot device's existing
+crypto store. If a key is missing, Hermes logs the event ID, notes the gap in
+the catch-up block, and still answers from the mention and any readable history.
+History fetch or media download failures also leave the mention turn intact.
+
+```yaml
+matrix:
+  history_backfill: true
+  history_backfill_limit: 50
+  history_backfill_max_minutes: 30
+```
+
+Set `history_backfill: false` to disable catch-up. Set either numeric cap to
+`0` to disable recovered history through that cap.
 
 ### Project Room Isolation
 

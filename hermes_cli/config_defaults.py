@@ -1630,9 +1630,8 @@ DEFAULT_CONFIG = {
     },
 
     "matrix": {
-        "require_mention": True,  # require @mention to respond in rooms
-        "free_response_rooms": "",  # comma-separated room IDs answered without mention
-        "allowed_rooms": "",  # if set, ONLY respond in these room IDs (whitelist)
+        "require_mention": True, "free_response_rooms": "", "allowed_rooms": "",
+        "history_backfill": True, "history_backfill_limit": 50, "history_backfill_max_minutes": 30,
     },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)
