@@ -211,6 +211,12 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
     if "content_sha" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "content_sha", "content_sha TEXT")
+    # Rows an older build settled still hold their text; hash before blanking so dedupe still sees them.
+    settled = conn.execute(
+        """SELECT obligation_id, content, content_sha FROM delivery_obligations
+           WHERE state IN ('delivered', 'abandoned') AND content != ''""").fetchall()
+    conn.executemany("UPDATE delivery_obligations SET content='', content_sha=? WHERE obligation_id=?",
+                     [(sha or _content_sha(content), oid) for oid, content, sha in settled])
 
 
 def _content_sha(content: str) -> str:
@@ -366,7 +372,7 @@ def _update_state(obligation_id: str, state: str, error: str = "") -> None:
             """UPDATE delivery_obligations
                SET state=?, updated_at=?, last_error=?,
                    content=CASE WHEN ? THEN '' ELSE content END
-               WHERE obligation_id=?""",
+               WHERE obligation_id=? AND state NOT IN ('delivered', 'abandoned')""",
             (state, time.time(), error[:500] if error else None, 1 if state in _TERMINAL_STATES else 0,
              obligation_id))
 

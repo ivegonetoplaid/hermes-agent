@@ -6,6 +6,7 @@ row can never be sent again its text is blanked; a hash stays behind so crash-le
 recognises a reply that was already delivered.
 """
 
+import sqlite3
 import time
 
 import pytest
@@ -58,3 +59,32 @@ def test_crash_left_copy_of_a_delivered_reply_is_not_ledgered_again():
                                chat_id="42", thread_id=None, content=REPLY, since=started,
                                adapter_profile="secondary")
     assert [row[0] for row in _rows()] == ["ob-1"]
+
+
+def test_a_late_state_write_does_not_revive_a_settled_row():
+    """A blanked row brought back as 'failed' would be claimed and sent as an empty recovered reply."""
+    _record()
+    dl.mark_delivered("ob-1")
+    dl.mark_failed("ob-1", "late timeout")
+    assert _rows() == [("ob-1", "delivered", "")]
+
+
+def test_rows_settled_before_the_upgrade_lose_their_text_but_still_dedupe():
+    """Rows an older build left settled are blanked on first open, hashed first so dedupe holds."""
+    db = sqlite3.connect(dl._db_path())
+    db.execute("""CREATE TABLE delivery_obligations (
+        obligation_id TEXT PRIMARY KEY, session_key TEXT NOT NULL, platform TEXT NOT NULL,
+        chat_id TEXT NOT NULL, thread_id TEXT, content TEXT NOT NULL, state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+        owner_pid INTEGER, owner_started_at INTEGER, last_error TEXT, adapter_profile TEXT)""")
+    now = time.time()
+    db.executemany(
+        "INSERT INTO delivery_obligations VALUES (?, ?, 'telegram', '42', NULL, ?, ?, 0, ?, ?, NULL, NULL, NULL, 'secondary')",
+        [("old-sent", SESSION, REPLY, "delivered", now, now), ("old-open", SESSION, "still owed", "pending", now, now)])
+    db.commit()
+    db.close()
+    assert _rows() == [("old-open", "pending", "still owed"), ("old-sent", "delivered", "")]
+    dl.record_crash_left_reply(obligation_id="ob-2", session_key=SESSION, platform="telegram",
+                               chat_id="42", thread_id=None, content=REPLY, since=now - 5,
+                               adapter_profile="secondary")
+    assert [row[0] for row in _rows()] == ["old-open", "old-sent"]
