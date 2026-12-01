@@ -30,7 +30,8 @@ from tools.transcription_common import (
 from tools.transcription_audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
     _validate_audio_file, _validate_audio_source_file)
-from tools.transcription_chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
+from tools.transcription_chunking import (
+    configured_duration_cap, exceeds_upload_limit, transcribe_oversized, upload_limit)
 from tools.transcription_local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model,
@@ -459,12 +460,25 @@ def _transcribe_prepared_audio(
                 file_path = trimmed
                 cleanup.callback(shutil.rmtree, os.path.dirname(trimmed), ignore_errors=True)
         if remote:
-            limit = upload_limit(provider, _limit_model_name(provider, stt_config, model))
-            if exceeds_upload_limit(file_path, limit):
+            provider_config = _get_stt_section(stt_config, provider)
+            configured_cap = configured_duration_cap(provider, provider_config.get("max_seconds"))
+            limit = upload_limit(
+                provider,
+                _limit_model_name(provider, stt_config, model),
+                configured_cap,
+            )
+            if exceeds_upload_limit(
+                file_path,
+                limit,
+                warn_unchecked_duration=configured_cap is not None,
+            ):
                 # Hints are resolved once for the whole recording, not once per segment.
                 hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
                 return transcribe_oversized(
-                    file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
+                    file_path,
+                    limit,
+                    lambda part: _route_stt_provider(part, provider, stt_config, *hints),
+                )
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
 
 

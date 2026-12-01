@@ -1173,7 +1173,7 @@ DEFAULT_CONFIG = {
             "streaming_model": "gpt-live-transcribe",  # stt.streaming; the one model with mid-utterance deltas
             "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
             "timeout": 60,  # seconds; allow self-hosted backends time to cold-start
-            "max_retries": 1,  # OpenAI SDK transport retries
+            "max_retries": 1,  # SDK retries; optional "max_seconds": 90 splits long self-hosted requests
         },
         "mistral": {
             "model": "voxtral-mini-latest",  # voxtral-mini-latest, voxtral-mini-2602
@@ -1603,7 +1603,6 @@ DEFAULT_CONFIG = {
     "whatsapp": {
         # reply_prefix: None = built-in "☤ *Hermes Agent*" header; "" disables; \n allowed.
     },
-
     "telegram": {
         "reactions": False,  # add 👀/✅/❌ reactions to messages during processing
         # per-chat/topic ephemeral system prompts (topics inherit from parent group)
@@ -1621,18 +1620,19 @@ DEFAULT_CONFIG = {
             "dm_topic_auto_transfer": False,  # /topic mode: root-DM message opens a fresh topic
         },
     },
-
     "mattermost": {
         "require_mention": True,  # require @mention to respond in channels
         "free_response_channels": "",  # comma-separated channel IDs answered without mention
         "allowed_channels": "",  # if set, ONLY respond in these channel IDs (whitelist)
         "channel_prompts": {},  # per-channel ephemeral system prompts
     },
-
     "matrix": {
         "require_mention": True,  # require @mention to respond in rooms
         "free_response_rooms": "",  # comma-separated room IDs answered without mention
         "allowed_rooms": "",  # if set, ONLY respond in these room IDs (whitelist)
+        "history_backfill": True,
+        "history_backfill_limit": 50,
+        "history_backfill_max_minutes": 30,
     },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)

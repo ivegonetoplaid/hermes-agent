@@ -12,8 +12,9 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_PROCESS_NOTICES, MATRIX_ALLOW_ROOM_MENTIONS, MATRIX_ALLOW_PUBLIC_ROOMS (all default false);
   MATRIX_AUTO_THREAD (default true), MATRIX_DM_AUTO_THREAD, MATRIX_DM_MENTION_THREADS,
   MATRIX_SESSION_SCOPE auto|room|thread; MATRIX_MAX_MESSAGE_LENGTH (UTF-8 bytes, default/max 15000),
-  MATRIX_MAX_MEDIA_BYTES, MATRIX_ROOM_IDENTITY_TTL_SECONDS; MATRIX_APPROVAL_REQUIRE_SENDER (default
-  true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300).
+  MATRIX_MAX_MEDIA_BYTES, MATRIX_ROOM_IDENTITY_TTL_SECONDS; MATRIX_HISTORY_BACKFILL (default true),
+  MATRIX_HISTORY_BACKFILL_LIMIT (50), MATRIX_HISTORY_BACKFILL_MAX_MINUTES (30);
+  MATRIX_APPROVAL_REQUIRE_SENDER (default true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300).
 
 Note: any room with <=2 joined members is auto-classified as a DM (see
 ``_resolve_room_identity``), regardless of ``m.direct`` account data or an explicit room name —
@@ -79,6 +80,8 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
+from plugins.platforms.matrix.history_backfill import thread_root as _thread_root
+from plugins.platforms.matrix.settings import env_number as _env_number
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -535,24 +538,11 @@ def _env_truthy(name: str, default: str = "") -> bool:
     return str(_get_scoped_secret(name, default)).lower() in ("true", "1", "yes")
 
 
-def _env_number(name: str, default, cast):
-    """Parse a numeric env var, falling back to *default* on ValueError."""
-    try:
-        return cast(_get_scoped_secret(name, str(default)))
-    except ValueError:
-        return default
-
-
 def _csv_set(raw: Any) -> set[str]:
     """Normalize a comma-separated string or list into a set of stripped tokens."""
     if isinstance(raw, list):
         return {str(r).strip() for r in raw if str(r).strip()}
     return {r.strip() for r in str(raw).split(",") if r.strip()}
-
-
-def _thread_root(relates_to: dict) -> Optional[str]:
-    """The m.thread root event_id an event belongs to, else None."""
-    return relates_to.get("event_id") if relates_to.get("rel_type") == "m.thread" else None
 
 
 def _extra_csv_set(config, key: str, env_name: str) -> set[str]:
@@ -2155,7 +2145,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _build_inbound_event(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict, relates_to: dict,
-        ctx: Optional[tuple] = None, **extra) -> Optional[MessageEvent]:
+        ctx: Optional[tuple] = None, event_timestamp_seconds: float = 0.0, **extra) -> Optional[MessageEvent]:
         """Gate + normalise an inbound event into a MessageEvent (None => drop). Text body may
         still change (reply-fallback strip); ``extra`` carries media fields / message_type.
         ``ctx`` is a pre-resolved ``_resolve_message_context`` result (media path gates before
@@ -2164,7 +2154,7 @@ class MatrixAdapter(BasePlatformAdapter):
             ctx = await self._resolve_message_context(room_id, sender, event_id, body, source_content, relates_to)
         if ctx is None:
             return None
-        body, _is_dm, _chat_type, _thread_id, display_name, source = ctx
+        body, is_dm, _chat_type, _thread_id, display_name, source = ctx
         body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name = (
             await self._extract_reply_context(room_id, body, relates_to))
         media_msgtype = extra.pop("media_msgtype", None)
@@ -2174,6 +2164,9 @@ class MatrixAdapter(BasePlatformAdapter):
             extra["message_type"] = MessageType.COMMAND if body.startswith("/") else MessageType.TEXT
         elif _is_bare_media_filename(media_msgtype, body):
             body = ""  # transport filename, not user text
+        from plugins.platforms.matrix.history_integration import apply_history_backfill
+        body, extra = await apply_history_backfill(
+            self, body, room_id, event_id, event_timestamp_seconds, is_dm, source_content, extra)
         return MessageEvent(
             text=body, source=source, raw_message=source_content, message_id=event_id,
             reply_to_message_id=reply_to, reply_to_text=reply_to_text, reply_to_author_id=reply_to_author_id,
@@ -2202,7 +2195,8 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._background_read_receipt(room_id, event_id)  # the claim receipted the voice
                 return
         msg_event = await self._build_inbound_event(
-            room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
+            room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to,
+            event_timestamp_seconds=event_ts)
         if msg_event is None:
             return
         if msg_event.message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
@@ -2267,7 +2261,8 @@ class MatrixAdapter(BasePlatformAdapter):
         media_urls = [cached_path] if cached_path else ([http_url] if http_url else None)
         msg_event = await self._build_inbound_event(
             room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, message_type=msg_type,
-            media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype)
+            media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype,
+            event_timestamp_seconds=event_ts)
         if msg_event is not None:
             await self.handle_message(msg_event)
 
@@ -3243,6 +3238,9 @@ def interactive_setup() -> None:
 
 _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("require_mention", "MATRIX_REQUIRE_MENTION", "lower"), ("process_notices", "MATRIX_PROCESS_NOTICES", "lower"),
+    ("history_backfill", "MATRIX_HISTORY_BACKFILL", "lower"),
+    ("history_backfill_limit", "MATRIX_HISTORY_BACKFILL_LIMIT", "str"),
+    ("history_backfill_max_minutes", "MATRIX_HISTORY_BACKFILL_MAX_MINUTES", "str"),
     ("session_scope", "MATRIX_SESSION_SCOPE", "lower"), ("auto_thread", "MATRIX_AUTO_THREAD", "lower"),
     ("dm_mention_threads", "MATRIX_DM_MENTION_THREADS", "lower"),
     ("allowed_users", "MATRIX_ALLOWED_USERS", "csv"), ("free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS", "csv"),
