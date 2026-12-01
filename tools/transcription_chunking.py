@@ -45,6 +45,9 @@ _PROVIDER_MAX_SECONDS = {"mistral": 3600.0}
 _OPENAI_MODEL_MAX_SECONDS = {"gpt-4o-transcribe": 450.0, "gpt-4o-mini-transcribe": 450.0, "whisper-1": 600.0}
 # Margin under each cap so container overhead and duration rounding never tip a segment over.
 _SEGMENT_HEADROOM = 0.9
+# The cloud silence trim keeps 300 ms of each pause by default. Detection must
+# stay below that retained pause or the live path falls back to blind cuts.
+_MIN_SILENCE_SECONDS = 0.25
 # How far back from the ideal cut a silence may sit and still be used as the cut point.
 _MAX_SILENCE_LOOKBACK_SECONDS = 60.0
 
@@ -52,6 +55,13 @@ _MAX_SILENCE_LOOKBACK_SECONDS = 60.0
 def configured_duration_cap(provider: str, value: Any) -> Optional[float]:
     """Positive ``stt.<provider>.max_seconds`` value, or None when unset or invalid."""
     if value is None:
+        return None
+    if isinstance(value, bool):
+        logger.warning(
+            "Ignoring stt.%s.max_seconds=%r: expected a positive number",
+            provider,
+            value,
+        )
         return None
     try:
         configured_value = float(value)
@@ -86,7 +96,7 @@ def _fits(path: str, limit: tuple[int, Optional[float]], duration: Optional[floa
 
 
 def exceeds_upload_limit(
-    path: str, limit: tuple[int, Optional[float]], *, require_duration: bool = False,
+    path: str, limit: tuple[int, Optional[float]], *, warn_unchecked_duration: bool = False,
 ) -> bool:
     """True when *path* is over the byte cap, or over a duration cap ffprobe can measure."""
     if os.path.getsize(path) > limit[0]:
@@ -94,7 +104,14 @@ def exceeds_upload_limit(
     if limit[1] is None:
         return False
     duration = _probe_audio_duration(path)
-    return (duration is None and require_duration) or not _fits(path, limit, duration)
+    if duration is None:
+        if warn_unchecked_duration:
+            logger.warning(
+                "Could not check the configured duration cap for %s; uploading it as one request",
+                os.path.basename(path),
+            )
+        return False
+    return not _fits(path, limit, duration)
 
 
 def _too_large(path: str, max_bytes: int, reason: str) -> dict[str, Any]:
@@ -107,7 +124,8 @@ def _silence_midpoints(ffmpeg: str, path: str) -> list[float]:
     """Midpoints (seconds) of the pauses ffmpeg's silencedetect finds; [] on any failure."""
     try:
         result = _run_quiet([ffmpeg, "-hide_banner", "-nostats", "-i", path,
-                             "-af", "silencedetect=noise=-35dB:d=0.4", "-f", "null", "-"], timeout=300)
+                             "-af", f"silencedetect=noise=-35dB:d={_MIN_SILENCE_SECONDS}",
+                             "-f", "null", "-"], timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:  # silence-aware cuts are an optimisation
         logger.debug("silencedetect failed for %s: %s", path, exc)
         return []
@@ -117,14 +135,19 @@ def _silence_midpoints(ffmpeg: str, path: str) -> list[float]:
 
 
 def _cut_points(duration: float, target: float, silences: list[float]) -> list[float]:
-    """Cut times giving segments no longer than *target*, each at the latest pause before the ideal cut."""
+    """Cut at pauses into the fewest roughly equal segments that fit *target*."""
     cuts: list[float] = []
     position = 0.0
     lookback = min(_MAX_SILENCE_LOOKBACK_SECONDS, target / 4)
-    while duration - position > target:
-        ideal = position + target
-        nearby = [s for s in silences if ideal - lookback <= s <= ideal and s > position]
-        position = max(nearby) if nearby else ideal
+    part_count = math.ceil(duration / target)
+    balanced_target = duration / part_count
+    for part_index in range(1, part_count):
+        ideal = balanced_target * part_index
+        remaining_parts = part_count - part_index
+        earliest = max(ideal - lookback, duration - remaining_parts * target)
+        latest = min(ideal, position + target)
+        nearby = [s for s in silences if earliest <= s <= latest and s > position]
+        position = max(nearby) if nearby else latest
         cuts.append(position)
     return cuts
 
@@ -141,8 +164,6 @@ def transcribe_oversized(
     path: str,
     limit: tuple[int, Optional[float]],
     dispatch: Callable[[str], dict[str, Any]],
-    *,
-    require_duration: bool = False,
 ) -> dict[str, Any]:
     """Fit *path* under *limit* (re-encode, else split at silences) and run *dispatch* per piece."""
     from tools.voice_mode_transcript import is_whisper_hallucination
@@ -156,8 +177,6 @@ def transcribe_oversized(
         if error or not compact:
             return _too_large(path, max_bytes, error or "re-encoding produced no file")
         duration = _probe_audio_duration(compact)
-        if require_duration and duration is None:
-            return _too_large(path, max_bytes, "its duration could not be read")
         if _fits(compact, limit, duration):
             logger.info("Re-encoded oversized audio %s to %.1fMB for a single STT upload",
                         os.path.basename(path), os.path.getsize(compact) / _MB)

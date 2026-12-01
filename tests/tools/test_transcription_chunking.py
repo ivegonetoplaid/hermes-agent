@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import array
+import math
 import shutil
 import struct
 import subprocess
@@ -38,16 +40,34 @@ def _run(
     *,
     model: str | None = None,
     provider_config: dict | None = None,
+    cloud_trim_silence: bool | None = False,
+    measure_edges: bool = False,
 ):
     """Run the real transcribe_audio with only the provider's network call replaced."""
     uploads: list = []
 
     def handler(file_path, model_name, **_kw):
-        uploads.append({"suffix": Path(file_path).suffix, "bytes": Path(file_path).stat().st_size,
-                        "seconds": _probe_audio_duration(file_path), "model": model_name})
+        upload = {"suffix": Path(file_path).suffix, "bytes": Path(file_path).stat().st_size,
+                  "seconds": _probe_audio_duration(file_path), "model": model_name}
+        if measure_edges:
+            decoded = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-i", file_path, "-f", "s16le",
+                    "-ac", "1", "-ar", "16000", "-",
+                ],
+                capture_output=True,
+                check=True,
+            ).stdout
+            samples = array.array("h", decoded)
+            window = 1600
+            upload["start_db"] = _peak_db(samples[:window])
+            upload["end_db"] = _peak_db(samples[-window:])
+        uploads.append(upload)
         return {"success": True, "transcript": f"part{len(uploads)}", "provider": provider}
 
-    stt_config = {"provider": provider, "cloud_trim_silence": False}
+    stt_config = {"provider": provider}
+    if cloud_trim_silence is not None:
+        stt_config["cloud_trim_silence"] = cloud_trim_silence
     if provider_config is not None:
         stt_config[provider] = provider_config
 
@@ -55,6 +75,11 @@ def _run(
          patch.object(tt, "_get_provider", return_value=provider), \
          patch.object(tt, f"_transcribe_{provider}", side_effect=handler):
         return tt.transcribe_audio(str(path), model=model), uploads
+
+
+def _peak_db(samples) -> float:
+    peak = max((abs(sample) for sample in samples), default=0)
+    return 20 * math.log10(peak / 32768) if peak else -math.inf
 
 
 def test_oversized_wav_is_reencoded_into_one_upload(tmp_path, monkeypatch):
@@ -111,6 +136,29 @@ def test_provider_max_seconds_splits_long_audio_and_leaves_short_audio_single(tm
     assert len(short_uploads) == 1
 
 
+def test_provider_max_seconds_cuts_trimmed_audio_at_pauses_without_a_tiny_tail(tmp_path):
+    """Default cloud trimming leaves detectable pauses and produces balanced, quiet seams."""
+    wav = tmp_path / "long-with-pauses.wav"
+    _tone_with_pauses(wav, 30)
+
+    result, uploads = _run(
+        wav,
+        "openai",
+        model="custom-whisper",
+        provider_config={"max_seconds": 10},
+        cloud_trim_silence=None,
+        measure_edges=True,
+    )
+
+    durations = [upload["seconds"] for upload in uploads]
+    assert result["success"] is True
+    assert result["segments"] == len(uploads) >= 2
+    assert all(duration <= 10 for duration in durations)
+    assert min(durations) >= max(durations) * 0.75
+    assert all(upload["end_db"] < -60 for upload in uploads[:-1])
+    assert all(upload["start_db"] < -60 for upload in uploads[1:])
+
+
 def test_unset_provider_max_seconds_keeps_builtin_limits():
     """An absent override preserves each provider's existing byte and duration limits."""
     assert chunking.upload_limit("openai", "whisper-1") == (25 * 1024 * 1024, 600.0)
@@ -118,12 +166,12 @@ def test_unset_provider_max_seconds_keeps_builtin_limits():
     assert chunking.upload_limit("mistral", "voxtral-mini-latest") == (500 * 1024 * 1024, 3600.0)
 
 
-def test_invalid_provider_max_seconds_is_ignored_with_one_warning(tmp_path, caplog):
-    """Only a non-numeric override warns; all invalid values preserve the built-in limit."""
+def test_invalid_provider_max_seconds_is_ignored_with_warnings(tmp_path, caplog):
+    """Non-numeric and boolean overrides warn and preserve the built-in limit."""
     wav = tmp_path / "note.wav"
     _tone_with_pauses(wav, 8)
 
-    for value in (0, -1, "not-a-number"):
+    for value in (0, -1, "not-a-number", True, False):
         result, uploads = _run(
             wav,
             "openai",
@@ -134,8 +182,26 @@ def test_invalid_provider_max_seconds_is_ignored_with_one_warning(tmp_path, capl
         assert len(uploads) == 1
 
     warnings = [record for record in caplog.records if record.levelno == chunking.logging.WARNING]
-    assert len(warnings) == 1
-    assert "stt.openai.max_seconds" in warnings[0].message
+    assert len(warnings) == 3
+    assert all("stt.openai.max_seconds" in warning.message for warning in warnings)
+
+
+def test_unknown_duration_with_configured_cap_uploads_whole_with_warning(tmp_path, caplog):
+    """An unreadable duration does not reject a file that remains under the byte limit."""
+    wav = tmp_path / "note.wav"
+    _tone_with_pauses(wav, 8)
+
+    with patch.object(chunking, "_probe_audio_duration", return_value=None):
+        result, uploads = _run(
+            wav,
+            "openai",
+            model="custom-whisper",
+            provider_config={"max_seconds": 10},
+        )
+
+    assert result == {"success": True, "transcript": "part1", "provider": "openai"}
+    assert len(uploads) == 1
+    assert "Could not check the configured duration cap" in caplog.text
 
 
 def test_provider_duration_cap_returns_clear_errors_when_split_tools_fail(tmp_path):
@@ -149,14 +215,6 @@ def test_provider_duration_cap_returns_clear_errors_when_split_tools_fail(tmp_pa
         no_ffmpeg, uploads = _run(wav, "openai", model="custom-whisper", provider_config=config)
     assert no_ffmpeg["success"] is False
     assert "ffmpeg was not found" in no_ffmpeg["error"]
-    assert uploads == []
-
-    with patch.object(chunking, "_probe_audio_duration", return_value=None), \
-         patch.object(chunking, "_find_ffmpeg_binary", return_value="ffmpeg"), \
-         patch.object(chunking, "_transcode_audio_for_stt", return_value=(str(wav), None)):
-        no_ffprobe, uploads = _run(wav, "openai", model="custom-whisper", provider_config=config)
-    assert no_ffprobe["success"] is False
-    assert "duration could not be read" in no_ffprobe["error"]
     assert uploads == []
 
     with patch.object(chunking, "_probe_audio_duration", return_value=30.0), \

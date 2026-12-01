@@ -467,14 +467,17 @@ def _transcribe_prepared_audio(
                 _limit_model_name(provider, stt_config, model),
                 configured_cap,
             )
-            if exceeds_upload_limit(file_path, limit, require_duration=configured_cap is not None):
+            if exceeds_upload_limit(
+                file_path,
+                limit,
+                warn_unchecked_duration=configured_cap is not None,
+            ):
                 # Hints are resolved once for the whole recording, not once per segment.
                 hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
                 return transcribe_oversized(
                     file_path,
                     limit,
                     lambda part: _route_stt_provider(part, provider, stt_config, *hints),
-                    require_duration=configured_cap is not None,
                 )
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
 
