@@ -49,11 +49,31 @@ _SEGMENT_HEADROOM = 0.9
 _MAX_SILENCE_LOOKBACK_SECONDS = 60.0
 
 
-def upload_limit(provider: str, model: Optional[str]) -> tuple[int, Optional[float]]:
+def configured_duration_cap(provider: str, value: Any) -> Optional[float]:
+    """Positive ``stt.<provider>.max_seconds`` value, or None when unset or invalid."""
+    if value is None:
+        return None
+    try:
+        configured_value = float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Ignoring stt.%s.max_seconds=%r: expected a positive number",
+            provider,
+            value,
+        )
+        return None
+    return configured_value if math.isfinite(configured_value) and configured_value > 0 else None
+
+
+def upload_limit(
+    provider: str, model: Optional[str], configured_max_seconds: Optional[float] = None,
+) -> tuple[int, Optional[float]]:
     """``(max_bytes, max_seconds or None)`` for one request to *provider* with *model*."""
     max_seconds = _PROVIDER_MAX_SECONDS.get(provider)
     if provider == "openai":
         max_seconds = _OPENAI_MODEL_MAX_SECONDS.get(model or "")
+    if configured_max_seconds is not None:
+        max_seconds = configured_max_seconds
     return _PROVIDER_MAX_BYTES.get(provider, MAX_FILE_SIZE), max_seconds
 
 
@@ -65,11 +85,16 @@ def _fits(path: str, limit: tuple[int, Optional[float]], duration: Optional[floa
     return max_seconds is None or duration is None or duration <= max_seconds
 
 
-def exceeds_upload_limit(path: str, limit: tuple[int, Optional[float]]) -> bool:
+def exceeds_upload_limit(
+    path: str, limit: tuple[int, Optional[float]], *, require_duration: bool = False,
+) -> bool:
     """True when *path* is over the byte cap, or over a duration cap ffprobe can measure."""
     if os.path.getsize(path) > limit[0]:
         return True
-    return limit[1] is not None and not _fits(path, limit, _probe_audio_duration(path))
+    if limit[1] is None:
+        return False
+    duration = _probe_audio_duration(path)
+    return (duration is None and require_duration) or not _fits(path, limit, duration)
 
 
 def _too_large(path: str, max_bytes: int, reason: str) -> dict[str, Any]:
@@ -113,7 +138,11 @@ def _split(ffmpeg: str, path: str, work_dir: str, cuts: list[float]) -> list[str
 
 
 def transcribe_oversized(
-    path: str, limit: tuple[int, Optional[float]], dispatch: Callable[[str], dict[str, Any]],
+    path: str,
+    limit: tuple[int, Optional[float]],
+    dispatch: Callable[[str], dict[str, Any]],
+    *,
+    require_duration: bool = False,
 ) -> dict[str, Any]:
     """Fit *path* under *limit* (re-encode, else split at silences) and run *dispatch* per piece."""
     from tools.voice_mode_transcript import is_whisper_hallucination
@@ -127,6 +156,8 @@ def transcribe_oversized(
         if error or not compact:
             return _too_large(path, max_bytes, error or "re-encoding produced no file")
         duration = _probe_audio_duration(compact)
+        if require_duration and duration is None:
+            return _too_large(path, max_bytes, "its duration could not be read")
         if _fits(compact, limit, duration):
             logger.info("Re-encoded oversized audio %s to %.1fMB for a single STT upload",
                         os.path.basename(path), os.path.getsize(compact) / _MB)
@@ -136,7 +167,17 @@ def transcribe_oversized(
         target = max_bytes * _SEGMENT_HEADROOM * duration / os.path.getsize(compact)
         if max_seconds:
             target = min(target, max_seconds * _SEGMENT_HEADROOM)
-        parts = _split(ffmpeg, compact, work_dir, _cut_points(duration, target, _silence_midpoints(ffmpeg, compact)))
+        try:
+            parts = _split(
+                ffmpeg,
+                compact,
+                work_dir,
+                _cut_points(duration, target, _silence_midpoints(ffmpeg, compact)),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return _too_large(path, max_bytes, f"ffmpeg could not split the audio: {exc}")
+        if not parts:
+            return _too_large(path, max_bytes, "ffmpeg produced no audio segments")
         logger.info("Transcribing %s (%.0fs) in %d segments of <= %.0fs",
                     os.path.basename(path), duration, len(parts), math.ceil(target))
         transcripts: list[str] = []

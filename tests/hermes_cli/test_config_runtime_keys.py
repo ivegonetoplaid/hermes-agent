@@ -65,6 +65,15 @@ def test_config_set_runtime_read_key_is_silent(key, value, hermes_home, capsys):
     assert not _set_notice(key, value, capsys)
 
 
+def test_stt_provider_max_seconds_is_recognized_and_loaded(hermes_home, capsys):
+    from hermes_cli.config import load_config
+
+    assert not _set_notice("stt.openai.max_seconds", "90", capsys)
+    value = load_config()["stt"]["openai"]["max_seconds"]
+    assert value == 90
+    assert isinstance(value, int)
+
+
 def _moa_key(name, field):
     return "moa.presets." + name.replace(".", r"\.") + "." + field
 

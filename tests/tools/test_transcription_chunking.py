@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import struct
+import subprocess
 import wave
 from pathlib import Path
 from unittest.mock import patch
@@ -31,7 +32,13 @@ def _tone_with_pauses(path: Path, seconds: int, rate: int = 16000) -> None:
         wav.writeframes(bytes(frames))
 
 
-def _run(path: Path, provider: str, *, model: str | None = None):
+def _run(
+    path: Path,
+    provider: str,
+    *,
+    model: str | None = None,
+    provider_config: dict | None = None,
+):
     """Run the real transcribe_audio with only the provider's network call replaced."""
     uploads: list = []
 
@@ -40,7 +47,11 @@ def _run(path: Path, provider: str, *, model: str | None = None):
                         "seconds": _probe_audio_duration(file_path), "model": model_name})
         return {"success": True, "transcript": f"part{len(uploads)}", "provider": provider}
 
-    with patch.object(tt, "_load_stt_config", return_value={"provider": provider, "cloud_trim_silence": False}), \
+    stt_config = {"provider": provider, "cloud_trim_silence": False}
+    if provider_config is not None:
+        stt_config[provider] = provider_config
+
+    with patch.object(tt, "_load_stt_config", return_value=stt_config), \
          patch.object(tt, "_get_provider", return_value=provider), \
          patch.object(tt, f"_transcribe_{provider}", side_effect=handler):
         return tt.transcribe_audio(str(path), model=model), uploads
@@ -67,3 +78,97 @@ def test_over_duration_cap_splits_in_order_under_the_cap(tmp_path, monkeypatch):
     assert result["transcript"] == " ".join(f"part{i}" for i in range(1, len(uploads) + 1))
     assert all(u["model"] == "gpt-4o-transcribe" and u["seconds"] <= 10.0 for u in uploads)
     assert sum(u["seconds"] for u in uploads) == pytest.approx(30.0, abs=0.5)
+
+
+def test_provider_max_seconds_splits_long_audio_and_leaves_short_audio_single(tmp_path):
+    """A provider override caps long uploads and does not split a recording that already fits."""
+    long_wav = tmp_path / "long.wav"
+    short_wav = tmp_path / "short.wav"
+    _tone_with_pauses(long_wav, 30)
+    _tone_with_pauses(short_wav, 8)
+
+    long_result, long_uploads = _run(
+        long_wav,
+        "openai",
+        model="custom-whisper",
+        provider_config={"max_seconds": 10},
+    )
+    short_result, short_uploads = _run(
+        short_wav,
+        "openai",
+        model="custom-whisper",
+        provider_config={"max_seconds": 10},
+    )
+
+    assert long_result["success"] is True
+    assert long_result["segments"] == len(long_uploads) >= 3
+    assert long_result["transcript"] == " ".join(
+        f"part{i}" for i in range(1, len(long_uploads) + 1)
+    )
+    assert all(upload["seconds"] <= 10 for upload in long_uploads)
+    assert sum(upload["seconds"] for upload in long_uploads) == pytest.approx(30.0, abs=0.5)
+    assert short_result == {"success": True, "transcript": "part1", "provider": "openai"}
+    assert len(short_uploads) == 1
+
+
+def test_unset_provider_max_seconds_keeps_builtin_limits():
+    """An absent override preserves each provider's existing byte and duration limits."""
+    assert chunking.upload_limit("openai", "whisper-1") == (25 * 1024 * 1024, 600.0)
+    assert chunking.upload_limit("groq", "whisper-large-v3-turbo") == (25 * 1024 * 1024, None)
+    assert chunking.upload_limit("mistral", "voxtral-mini-latest") == (500 * 1024 * 1024, 3600.0)
+
+
+def test_invalid_provider_max_seconds_is_ignored_with_one_warning(tmp_path, caplog):
+    """Only a non-numeric override warns; all invalid values preserve the built-in limit."""
+    wav = tmp_path / "note.wav"
+    _tone_with_pauses(wav, 8)
+
+    for value in (0, -1, "not-a-number"):
+        result, uploads = _run(
+            wav,
+            "openai",
+            model="custom-whisper",
+            provider_config={"max_seconds": value},
+        )
+        assert result["success"] is True
+        assert len(uploads) == 1
+
+    warnings = [record for record in caplog.records if record.levelno == chunking.logging.WARNING]
+    assert len(warnings) == 1
+    assert "stt.openai.max_seconds" in warnings[0].message
+
+
+def test_provider_duration_cap_returns_clear_errors_when_split_tools_fail(tmp_path):
+    """A configured cap never uploads the original after its splitter cannot enforce the cap."""
+    wav = tmp_path / "note.wav"
+    _tone_with_pauses(wav, 30)
+    config = {"max_seconds": 10}
+
+    with patch.object(chunking, "_probe_audio_duration", return_value=30.0), \
+         patch.object(chunking, "_find_ffmpeg_binary", return_value=None):
+        no_ffmpeg, uploads = _run(wav, "openai", model="custom-whisper", provider_config=config)
+    assert no_ffmpeg["success"] is False
+    assert "ffmpeg was not found" in no_ffmpeg["error"]
+    assert uploads == []
+
+    with patch.object(chunking, "_probe_audio_duration", return_value=None), \
+         patch.object(chunking, "_find_ffmpeg_binary", return_value="ffmpeg"), \
+         patch.object(chunking, "_transcode_audio_for_stt", return_value=(str(wav), None)):
+        no_ffprobe, uploads = _run(wav, "openai", model="custom-whisper", provider_config=config)
+    assert no_ffprobe["success"] is False
+    assert "duration could not be read" in no_ffprobe["error"]
+    assert uploads == []
+
+    with patch.object(chunking, "_probe_audio_duration", return_value=30.0), \
+         patch.object(chunking, "_find_ffmpeg_binary", return_value="ffmpeg"), \
+         patch.object(chunking, "_transcode_audio_for_stt", return_value=(str(wav), None)), \
+         patch.object(chunking, "_silence_midpoints", return_value=[]), \
+         patch.object(
+             chunking,
+             "_split",
+             side_effect=subprocess.CalledProcessError(1, ["ffmpeg"]),
+         ):
+        split_failed, uploads = _run(wav, "openai", model="custom-whisper", provider_config=config)
+    assert split_failed["success"] is False
+    assert "could not be split" in split_failed["error"]
+    assert uploads == []
