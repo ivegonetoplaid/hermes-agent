@@ -1124,6 +1124,22 @@ describe('unpinSessionSynced', () => {
     expect(patch.mock.calls.filter(call => call[1] === false)).toEqual([['root', false, undefined]])
   })
 
+  it('drops every alias of a row the caller passes that no loaded slice holds', async () => {
+    // A row the sidebar shows from a slice the pull never reads: no page will
+    // unpin the other aliases later, so the click itself must drop them all.
+    const tip = row('far-tip', { _lineage_ids: ['far-root'], _lineage_root_id: 'far-root', pinned: true })
+    $sessions.set([])
+    $pinnedSessionIds.set(['far-root', 'far-tip', 'keep'])
+    await flush()
+    patch.mockClear()
+
+    unpinSessionSynced('far-tip', tip)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['keep'])
+    expect(patch.mock.calls.filter(call => call[1] === false)).toEqual([['far-root', false, undefined]])
+  })
+
   it('a stale page arriving after a synced unpin does not re-adopt the pin', async () => {
     const flagged = row('ghost', { pinned: true })
     $sessions.set([flagged])
