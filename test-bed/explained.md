@@ -45,3 +45,15 @@ Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
 
 ## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:630 CallExpression: unverified.delete(id) => ;
 Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_260: title = " ".join((entry.session.title or "").lower().split()) => title = " ".join((entry.session.title or "XXXX").lower().split())
+Why: it only re-ranks an untitled row, and an untitled row is in the title lane only through its id. Both lanes call list_sessions_rich with the same filters and the same id-chain LIKE, so the id lane already added that lineage. Otherwise the id lane filled `limit` and the title lane never runs. This holds while the store returns one row per compression lineage, as the router's compression_root counts them.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_262: return 3 => return 4
+Why: rank 4 drops an untitled row from the id-only tail, and an untitled row is in the title lane only through its id. The id lane already added that lineage, or it filled `limit` and the title lane never runs (same reasoning as mutmut_260).
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_303: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
+Why: add_lineage_result returns at once when `len(seen) >= safe_limit`, so this loop check only skips the remaining iterations early. The results are identical.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_370: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
+Why: same as mutmut_303 for the id-only tail loop. add_lineage_result's own `limit` guard adds nothing past `limit`.
