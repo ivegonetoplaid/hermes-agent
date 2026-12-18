@@ -15,3 +15,45 @@ Why: <why this mutant cannot do harm>
 Daedalus: <review; recommend skip>
 Approved-by: David YYYY-MM-DD
 ```
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:430 ConditionalExpression: if (row.pinned) { => true
+Why: the extra `mirrored.add` only happens for a row saying pinned=false. Every cached id is still in the pin set at pull time, because the unpinned pass earlier in the same reconcile drops the rest. So the pull's unpin branch runs next and deletes both pinId and row.id from `mirrored`, undoing the add before anything reads it.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:590 CallExpression: unverified.delete(id) => ;
+Why: the id has just gone into `pending`, and the flush below moves it to `mirrored`. The new-pin pass checks `mirrored`/`pending` before `unverified`, the unpinned pass clears all three together, and settleCachedPin only re-adds to `mirrored` an id already there. A leftover `unverified` entry therefore changes no PATCH and no pin. The bed's pin model, run over 482 more seeds, did not separate it from the original.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 BooleanLiteral: if (!reseed) { => reseed
+Why: this listener only matters for an id that is new to the set yet still in `unverified`. That cannot happen: every reconcile starts by dropping from `unverified` each id the set no longer holds, and this listener calls reconcile right after. During a reseed the reconcile re-adds the whole set to `unverified`, so deleting new ids first is undone. The bed's pin model, run over 482 more seeds, did not separate this mutant or the next six from the original.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 ConditionalExpression: if (!reseed) { => true
+Why: same as the `=> reseed` mutant on this line. Outside a reseed it is the original; inside one, the reconcile that follows re-adds every id in the set to `unverified`.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 ConditionalExpression: if (!reseed) { => false
+Why: skipping the listener's delete is harmless because no id new to the set is ever in `unverified`. Each reconcile's unpinned pass drops every `unverified` id the set no longer holds, and the only pin added inside a skipped re-entrant reconcile is one the pull adopted from a row it had just settled.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 BlockStatement: if (!reseed) { => {}
+Why: same as `if (!reseed) { => false`: the block's delete never finds an id to remove.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:628 BlockStatement: for (const id of next) { => {}
+Why: same as `if (!reseed) { => false`: the loop's delete never finds an id to remove.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:629 ConditionalExpression: if (!before.has(id)) { => false
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:629 BlockStatement: if (!before.has(id)) { => {}
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:630 CallExpression: unverified.delete(id) => ;
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_260: title = " ".join((entry.session.title or "").lower().split()) => title = " ".join((entry.session.title or "XXXX").lower().split())
+Why: it only re-ranks an untitled row, and an untitled row is in the title lane only through its id. Both lanes call list_sessions_rich with the same filters and the same id-chain LIKE, so the id lane already added that lineage. Otherwise the id lane filled `limit` and the title lane never runs. This holds while the store returns one row per compression lineage, as the router's compression_root counts them.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_262: return 3 => return 4
+Why: rank 4 drops an untitled row from the id-only tail, and an untitled row is in the title lane only through its id. The id lane already added that lineage, or it filled `limit` and the title lane never runs (same reasoning as mutmut_260).
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_303: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
+Why: add_lineage_result returns at once when `len(seen) >= safe_limit`, so this loop check only skips the remaining iterations early. The results are identical.
+
+## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_370: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
+Why: same as mutmut_303 for the id-only tail loop. add_lineage_result's own `limit` guard adds nothing past `limit`.

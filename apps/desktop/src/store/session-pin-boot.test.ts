@@ -115,6 +115,20 @@ describe('cached pins at boot (#152798)', () => {
     expect(patch).not.toHaveBeenCalledWith('gone', true, expect.anything())
     expect($pinnedSessionIds.get()).toEqual([])
   })
+
+  it('writes that unpin once, not again on every later page', async () => {
+    const { $sessions, unpinSession } = await bootWithCachedPins(['gone'])
+
+    unpinSession('gone')
+    await flush()
+
+    for (const page of [[row('gone', { pinned: false })], [row('other', { pinned: false })], []]) {
+      $sessions.set(page)
+      await flush()
+    }
+
+    expect(patch.mock.calls.filter(([id]) => id === 'gone')).toEqual([['gone', false, undefined]])
+  })
 })
 
 describe('cached pin bookkeeping survives prune and out-of-band writes', () => {
