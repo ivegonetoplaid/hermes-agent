@@ -103,6 +103,26 @@ describe('the on-screen session keeps its backend read watermark current', () =>
 
     expect(patched().sort()).toEqual(['a:false', 'c:false'])
   })
+
+  // A same-id row in another profile is a different chat. Reading this one must
+  // not clear that one's unread flag through the id-only lookup the write uses.
+  it('opening a read row leaves a same-id unread twin in another profile alone', () => {
+    $sessions.set([row('twin', { profile: 'work', unread: true }), row('twin', { unread: false })])
+
+    ackStoredSessionId('twin', 'default')
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($sessions.get().map(s => s.unread)).toEqual([true, false])
+  })
+
+  it('a page for the read on-screen row leaves a same-id unread twin in another profile alone', () => {
+    $selectedStoredSessionId.set('twin')
+    setSessions([row('twin', { profile: 'work', unread: true }), row('twin', { unread: false })])
+    setSessions([row('twin', { profile: 'work', unread: true }), row('twin', { message_count: 3, unread: false })])
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($sessions.get().map(s => s.unread)).toEqual([true, false])
+  })
 })
 
 describe('the focused tile, not the primary selection, is what is on screen', () => {
