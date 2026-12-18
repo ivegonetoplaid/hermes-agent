@@ -10,6 +10,7 @@ One section per can't-fail survivor that David approved as not a bug. Write each
 The fenced block below is only a shape:
 
 ```
+
 ## <spot-id>: <mutant>
 Why: <why this mutant cannot do harm>
 Daedalus: <review; recommend skip>
@@ -78,3 +79,6 @@ Why: StrykerJS reports two mutants with this exact text, one for each 'diagnosti
 
 ## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:32 OptionalChaining: const content = typeof start?.text === 'string' && start.text.trim() ? start.text : displayText => start.text
 Why: `start` is always defined here. The early return above needs a non-empty `display_kind`, which is read from `start`.
+
+## pr169393-unpin-writes-durable: apps/desktop/src/store/session-pin-sync.ts:784 ConditionalExpression: .filter(candidate => (target ? sessionMatchesStoredId(target, candidate) : candidate === id)) => false
+Why: the mutant replaces only the no-row branch, `candidate === id`. That branch can only pick `id` itself out of the set. The next line, `new Set([...held, id])`, adds `id` anyway, so `aliases` comes out the same. StrykerJS confirms the `target ?` branch is killed by the new test for a row passed from an unloaded slice.
