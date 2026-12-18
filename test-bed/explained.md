@@ -57,3 +57,6 @@ Why: add_lineage_result returns at once when `len(seen) >= safe_limit`, so this 
 
 ## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_370: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
 Why: same as mutmut_303 for the id-only tail loop. add_lineage_result's own `limit` guard adds nothing past `limit`.
+
+## pr169393-unpin-writes-durable: apps/desktop/src/store/session-pin-sync.ts:784 ConditionalExpression: .filter(candidate => (target ? sessionMatchesStoredId(target, candidate) : candidate === id)) => false
+Why: the mutant replaces only the no-row branch, `candidate === id`. That branch can only pick `id` itself out of the set. The next line, `new Set([...held, id])`, adds `id` anyway, so `aliases` comes out the same. StrykerJS confirms the `target ?` branch is killed by the new test for a row passed from an unloaded slice.
