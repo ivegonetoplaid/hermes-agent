@@ -9,6 +9,7 @@ Base: v1.0.7 364f6582025d4c9c85690e1030924699f175b02d
 | Patch | Fixes | Files | Upstream | Carried | Still needed when |
 |---|---|---|---|---|---|
 | pr148419 | Background delegation receipts and completion notices repeat the parent's whole brief; cap it at `delegation.max_task_echo_chars`. | `agent/completion_notices/rendering.py`, `agent/subagents/batch.py`, `agent/subagents/config.py`, `hermes_cli/config_defaults.py`, `cli-config.yaml.example`, two docs pages, `apps/desktop/src/lib/async-report.test.ts`, `tests/tools/test_delegate_task_echo.py` | PR #148419, issue #73678 | 2026-12-17 (ported to v1.0.6 the same day: one docs bullet; to v1.0.7 on 2026-12-18 unchanged) | PR #148419 is still open, and `git grep max_task_echo_chars <base>` finds nothing upstream. |
+| pr167819 | At boot or after a gateway switch, Desktop sent pins cached in localStorage as pinned=true over a newer unpin from another client, so the chat never released its pin. Cached pins now wait for a server row to settle them and send no PATCH. | `apps/desktop/src/store/session-pin-sync.ts`, `apps/desktop/src/store/session-pin-boot.test.ts` | PR #167819 | 2026-12-18 (upstream head 428e0a7e8ec, applies to v1.0.7 unchanged) | PR #167819 is still open, and `git grep settleCachedPin <base>` finds nothing upstream. |
 
 ## Branches
 
