@@ -78,3 +78,9 @@ Why: StrykerJS reports two mutants with this exact text, one for each 'diagnosti
 
 ## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:32 OptionalChaining: const content = typeof start?.text === 'string' && start.text.trim() ? start.text : displayText => start.text
 Why: `start` is always defined here. The early return above needs a non-empty `display_kind`, which is read from `start`.
+
+## unread-means-unseen: persistence.sqlite.conversation._store.sessions.x_annotate_last_message_at__mutmut_24: newest[row["session_id"]] = row["at"] => newest[row["SESSION_ID"]] = row["at"]
+Why: `holder._read_all` returns `sqlite3.Row` objects, and their key lookup ignores case. `row["SESSION_ID"]` reads the same column as `row["session_id"]`.
+
+## unread-means-unseen: persistence.sqlite.conversation._store.sessions.x_annotate_last_message_at__mutmut_26: newest[row["session_id"]] = row["at"] => newest[row["session_id"]] = row["AT"]
+Why: same as mutmut_24: `sqlite3.Row` key lookup ignores case, so `row["AT"]` reads the `at` column.
