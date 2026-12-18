@@ -31,3 +31,9 @@ Harm: the title-first reorder drops a matching chat from search results it shoul
 Where: hermes_cli/web_routers/sessions.py, search_sessions()
 Check: tests/hermes_cli/test_web_server_session_search_titles.py (from the PR) and tests/hermes_cli/test_web_server_session_search.py, plus a Hypothesis property on a throwaway store in tests/hermes_cli/test_testbed_session_search_property.py: random sessions (titles, message text, sources, compression lineages, one branch) and a needle drawn from them. Results hold one entry per lineage, under the live tip id. No excluded source appears. Every session whose title equals the needle appears when the matching lineages fit within `limit`. Title hits come before content-only hits. The result count is min(limit, matching lineages). mutmut.
 Approved-by: David 2026-12-18
+
+## pr167431-shown-reply-stays
+Harm: a reply already shown on screen is hidden from the chat when a helper's completion starts a new turn, so David misses it. Desktop folds it under the next "Worked for" line until a reload.
+Where: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts, automationPromptRows(); apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts, handleMessageStart()
+Check: apps/desktop/src/app/session/hooks/use-message-stream/helper-wake-fold.test.tsx (the repro: a reply, then a helper-woken turn that calls a tool and answers; the first reply must stay visible) and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.test.tsx (from the PR), and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts (the bed's own, from test-bed/tests/). StrykerJS on the hand-off card code.
+Approved-by: pending
