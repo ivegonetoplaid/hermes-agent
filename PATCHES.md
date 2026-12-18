@@ -1,0 +1,57 @@
+# Carried patches
+
+This branch is one upstream Hermes Agent release plus the patches below.
+Each patch waits on an upstream pull request. Once upstream merges it, the
+patch is dropped.
+
+Base: v1.0.7 364f6582025d4c9c85690e1030924699f175b02d
+
+| Patch | Fixes | Files | Upstream | Carried | Still needed when |
+|---|---|---|---|---|---|
+| pr148419 | Background delegation receipts and completion notices repeat the parent's whole brief; cap it at `delegation.max_task_echo_chars`. | `agent/completion_notices/rendering.py`, `agent/subagents/batch.py`, `agent/subagents/config.py`, `hermes_cli/config_defaults.py`, `cli-config.yaml.example`, two docs pages, `apps/desktop/src/lib/async-report.test.ts`, `tests/tools/test_delegate_task_echo.py` | PR #148419, issue #73678 | 2026-12-17 (ported to v1.0.6 the same day: one docs bullet; to v1.0.7 on 2026-12-18 unchanged) | PR #148419 is still open, and `git grep max_task_echo_chars <base>` finds nothing upstream. |
+
+## Branches
+
+Each release gets its own branch, `carried-<release tag>` (for example
+`carried-v1.0.4`, `carried-v1.0.6`, `carried-v1.0.7`). A branch is pushed once as a new branch
+and never rewritten or deleted, so every old branch stays as history and as a
+rollback target. The fork's default branch is the newest one, and Hermes
+installs it with `hermes update --branch carried-<tag>`.
+
+## How a release's branch is built
+
+A release's branch is built, never merged, from the previous release's branch:
+
+1. If `carried-<tag>` already exists (re-ported by hand), use it as it is.
+   It must log every patch of the previous branch that upstream has not
+   merged, and its patch tests must pass.
+2. Otherwise start a new branch at the release commit.
+3. Cherry-pick each patch commit of the previous branch in the order above.
+4. Drop a patch whose upstream pull request is merged into the release,
+   or whose cherry-pick comes out empty. Remove its row here.
+5. Stop on a conflict or a failing patch test. Push nothing, install nothing.
+6. Commit this file last, with `Base:` set to the release, and push the
+   branch once as `carried-<tag>`.
+
+## Adding a patch
+
+1. Cherry-pick or write the change as one commit on top of the newest
+   `carried-<tag>` branch. Keep upstream's code unchanged where an upstream
+   commit exists.
+2. Write the commit message as where, how and why, and name the upstream
+   pull request it waits on. End it with these trailers:
+
+   ```
+   Carried-patch: <id, for example pr148419>
+   Upstream-PR: NousResearch/hermes-agent#<number>
+   Upstream-commit: <upstream sha, when the patch is a cherry-pick>
+   Carried-tests: <test files that prove the patch, space separated>
+   ```
+
+3. Add one row to the table above with the same id, as a second commit
+   that changes only this file.
+4. Run the patch's tests, then push both commits. That is a fast-forward
+   of the branch, never a rewrite.
+
+Every patch commit needs a row, and every row needs a commit. A build
+refuses a branch where the two do not match, so no patch is lost silently.
