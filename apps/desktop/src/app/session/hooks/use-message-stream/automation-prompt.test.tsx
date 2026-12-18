@@ -1,6 +1,6 @@
 import type { GatewayEventName } from '@hermes/shared'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '@/components/assistant-ui/test-utils'
@@ -135,5 +135,33 @@ describe('automation turn prompt', () => {
     expect(automationPromptRows(replied, { display_kind: 'process_complete', display_text: ' ' }, 't')).toEqual([])
     expect(automationPromptRows(prompt, card, 't')).toEqual([])
     expect(automationPromptRows(replied, card, 't')).toHaveLength(1)
+  })
+
+  it('draws the row its stored notice hydrates to, whatever whitespace the notice carries', () => {
+    // The stored notice is a user row; a transcript read must find the live row its exact twin.
+    const replied = toChatMessages([
+      { id: 1, role: 'user', content: 'Render it.', timestamp: 1 },
+      { id: 2, role: 'assistant', content: 'Done.', timestamp: 2 }
+    ])
+
+    vi.useFakeTimers({ now: 1_700_000_000_500 })
+
+    try {
+      for (const text of [NOTICE, `${NOTICE}\n`, `\n${NOTICE}`]) {
+        const stored: SessionMessage = {
+          role: 'user',
+          content: text,
+          display_kind: 'process_complete',
+          display_metadata: { display_text: CARD },
+          timestamp: 1_700_000_000.5
+        }
+
+        expect(automationPromptRows(replied, { display_kind: 'process_complete', display_text: CARD, text }, 't')).toEqual(
+          toChatMessages([stored]).map(message => ({ ...message, id: 'user-inflight-automation-t-0' }))
+        )
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
