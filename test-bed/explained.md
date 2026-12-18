@@ -57,3 +57,24 @@ Why: add_lineage_result returns at once when `len(seen) >= safe_limit`, so this 
 
 ## pr151689-search-no-loss: hermes_cli.web_routers.sessions.x_search_sessions__mutmut_370: if len(seen) >= safe_limit: => if len(seen) > safe_limit:
 Why: same as mutmut_303 for the id-only tail loop. add_lineage_result's own `limit` guard adds nothing past `limit`.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 ConditionalExpression: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => true
+Why: the row goes through toChatMessages, which never reads `display_metadata.notification_category`. Whatever category this line adds or drops never reaches the drawn row. The bed's test that compares the row with its stored twin passes either way.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 ConditionalExpression: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => false
+Why: same as `=> true` on this line: toChatMessages drops the category.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 EqualityOperator: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => start?.notification_category !== 'diagnostic'
+Why: same as `=> true` on this line: toChatMessages drops the category.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 OptionalChaining: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => start.notification_category
+Why: `start` is always defined here. The early return above needs a non-empty `display_kind`, which is read from `start`.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 ObjectLiteral: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => {}
+Why: same as `=> true` on this line: toChatMessages drops the category.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:31 StringLiteral: const category = start?.notification_category === 'diagnostic' ? { notification_category: 'diagnostic' } : {} => ""
+Why: StrykerJS reports two mutants with this exact text, one for each 'diagnostic' literal; this section covers both. Either way toChatMessages drops the category, as for `=> true` on this line.
+
+## pr167431-shown-reply-stays: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts:32 OptionalChaining: const content = typeof start?.text === 'string' && start.text.trim() ? start.text : displayText => start.text
+Why: `start` is always defined here. The early return above needs a non-empty `display_kind`, which is read from `start`.
