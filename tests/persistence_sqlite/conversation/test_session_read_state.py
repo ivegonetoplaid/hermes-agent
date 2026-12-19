@@ -122,6 +122,24 @@ def test_activity_without_a_new_message_keeps_a_read_session_read(db):
     assert _row(db, "s1")["unread"] is True
 
 
+def test_an_undone_turn_after_a_read_keeps_the_session_read(db):
+    """/undo soft-deletes the turn (active = 0) but keeps its rows: a turn undone after a read is
+    nothing new on screen, so a read chat stays read."""
+    from persistence.sqlite.conversation._store.messages import rewind_to_message
+
+    create_session(db, session_id="s1", source="cli")
+    append_message(db, session_id="s1", role="user", content="hi")
+    append_message(db, session_id="s1", role="assistant", content="reply")
+    set_session_read(db, "s1")
+
+    time.sleep(0.01)  # health: allow HX013 -- the undone turn must postdate the read watermark
+    turn = append_message(db, session_id="s1", role="user", content="a prompt the user takes back")
+    append_message(db, session_id="s1", role="assistant", content="an answer to the taken-back prompt")
+    rewind_to_message(db, "s1", turn)
+    assert db._read_one("SELECT COUNT(*) AS n FROM messages WHERE session_id = 's1' AND active = 0", ())["n"] == 2
+    assert _row(db, "s1")["unread"] is False
+
+
 def _read_then_compact(db, tail):
     from persistence.sqlite.conversation._store.messages import archive_and_compact
 
