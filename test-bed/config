@@ -21,6 +21,7 @@ overlay-for pr148419 test-bed/tests/test_task_echo_property.py tests/tools/test_
 overlay-for pr151689 test-bed/tests/test_session_search_property.py tests/hermes_cli/test_testbed_session_search_property.py
 overlay-for pr167819 test-bed/tests/session-pin-model.test.ts apps/desktop/src/store/session-pin-model.testbed.test.ts
 overlay-for pr169393 test-bed/tests/session-pin-unpin.test.ts apps/desktop/src/store/session-pin-unpin.testbed.test.ts
+overlay-for pr167431 test-bed/tests/automation-prompt-rows.test.ts apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts
 # The driver's own tests: each patch's tests and lines come from all its commits.
 check python3 -I test-bed/test_testbed.py
 # Hand-planted check: every app and SDK unpin goes through unpinSessionSynced.

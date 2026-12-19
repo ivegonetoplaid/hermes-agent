@@ -28,6 +28,7 @@ import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearActiveSessionTodos } from '@/store/todos'
 
+import { automationPromptRows } from '../automation-prompt'
 import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
 
@@ -218,7 +219,9 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // A projected queued prompt drawn before this start is this turn's
     // prompt from here on, even while its row is still on screen. A stopped
     // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    // An automation turn's card is its prompt row (automation-prompt.ts).
+    const started = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const messages = [...started, ...automationPromptRows(started, payload, turnId)]
     const admissionId = state.turnStartedAt === null && !ctx.event.replayed ? executionAdmission(ctx.event) : null
 
     return {
