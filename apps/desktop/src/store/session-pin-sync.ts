@@ -649,7 +649,7 @@ export function watchSessionPins(): void {
 /**
  * Forget what we've mirrored, because the backend we mirrored it TO is gone.
  *
- * `mirrored` / `pending` / `unconfirmed` all mean "relative to the gateway we
+ * `mirrored` / `pending` / `unverified` / `unconfirmed` all mean "relative to the gateway we
  * are talking to". After a soft switch the next backend has its own state.db
  * and has never seen these pins, but `mirrored` would report them as already
  * pushed and suppress the PATCHes — so the user's pins silently fail to reach
@@ -666,6 +666,9 @@ export function resetSessionPinMirror(): void {
   })
   mirrored.clear()
   pending.clear()
+  // A cached pin no row answered for belongs to the old gateway too; left here,
+  // the reseed's unpinned pass would PATCH it false on the new one.
+  unverified.clear()
   unconfirmed.clear()
   publishUnconfirmed()
 }
