@@ -5,6 +5,9 @@ lang js
 env scripts/run-in-hermes-env
 python $__HERMES_TEST_PYTHON
 js-root apps/desktop
+# Run in the scratch tree when the checkout has no apps/desktop/node_modules (merge-gate's
+# fresh worktree): the branch's own lockfile, from the pnpm store only, no lifecycle scripts.
+js-install pnpm install --offline --frozen-lockfile --ignore-scripts --filter 'hermes...'
 # Parallel mutmut children (pytest processes) and StrykerJS runners (vitest with jsdom,
 # about 1 GiB each). These fit a 4 GiB memory cap; StrykerJS at 6 was OOM-killed under one.
 concurrency 8
@@ -13,11 +16,12 @@ js-concurrency 2
 test py "$TEST_BED_PYTHON" -m pytest -q -p no:cacheprovider {tests}
 test js cd apps/desktop && node_modules/.bin/vitest run {tests}
 # Test-bed tests, copied into the scratch tree where each language's runner finds them.
-overlay test-bed/tests/test_task_echo_property.py tests/tools/test_testbed_task_echo_property.py
-overlay test-bed/tests/test_session_search_property.py tests/hermes_cli/test_testbed_session_search_property.py
-overlay test-bed/tests/session-pin-model.test.ts apps/desktop/src/store/session-pin-model.testbed.test.ts
-overlay test-bed/tests/session-pin-unpin.test.ts apps/desktop/src/store/session-pin-unpin.testbed.test.ts
-overlay test-bed/tests/automation-prompt-rows.test.ts apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts
+# Each tests one patch, and waits (not copied, not run) while that patch is not on the branch.
+overlay-for pr148419 test-bed/tests/test_task_echo_property.py tests/tools/test_testbed_task_echo_property.py
+overlay-for pr151689 test-bed/tests/test_session_search_property.py tests/hermes_cli/test_testbed_session_search_property.py
+overlay-for pr167819 test-bed/tests/session-pin-model.test.ts apps/desktop/src/store/session-pin-model.testbed.test.ts
+overlay-for pr169393 test-bed/tests/session-pin-unpin.test.ts apps/desktop/src/store/session-pin-unpin.testbed.test.ts
+overlay-for pr167431 test-bed/tests/automation-prompt-rows.test.ts apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts
 # The driver's own tests: each patch's tests and lines come from all its commits.
 check python3 -I test-bed/test_testbed.py
 # Hand-planted check: every app and SDK unpin goes through unpinSessionSynced.
