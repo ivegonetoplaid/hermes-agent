@@ -58,12 +58,13 @@ class Config:
     langs: tuple[str, ...]
     tests: dict[str, str]
     checks: tuple[tuple[str | None, str], ...]
-    overlays: tuple[tuple[str, str], ...]
+    overlays: tuple[tuple[str | None, str, str], ...]  # (patch or None, source, dest)
     env: str
     python: str
     js_root: str
     concurrency: int
     js_concurrency: int
+    js_install: str
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ class Plan:
     env: dict[str, str]
     overlay_dests: set[str] = field(default_factory=set)
     blame: dict[str, set[int]] = field(default_factory=dict)
+    overlays: tuple[tuple[str | None, str, str], ...] = ()  # those whose patch is carried
 
     def tests_for(self, spots: list[Spot], lang: str) -> list[str]:
         files: list[str] = []
@@ -162,8 +164,8 @@ def read_config(path: Path) -> Config:
     langs: list[str] = []
     tests: dict[str, str] = {}
     checks: list[tuple[str | None, str]] = []
-    overlays: list[tuple[str, str]] = []
-    single = {"env": "", "python": "", "js-root": "", "concurrency": "4", "js-concurrency": "2"}
+    overlays: list[tuple[str | None, str, str]] = []
+    single = {"env": "", "python": "", "js-root": "", "concurrency": "4", "js-concurrency": "2", "js-install": ""}
     for raw in path.read_text("utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -182,7 +184,12 @@ def read_config(path: Path) -> Config:
             checks.append((patch, command.strip()))
         elif key == "overlay":
             source, _, dest = value.partition(" ")
-            overlays.append((source, dest.strip()))
+            overlays.append((None, source, dest.strip()))
+        elif key == "overlay-for":
+            patch, source, dest = (value.split(None, 2) + ["", ""])[:3]
+            if not dest.strip():
+                raise CannotRun(f"{path}: `overlay-for <patch> <source> <dest>` expected, got {raw!r}")
+            overlays.append((patch, source, dest.strip()))
         elif key in single:
             single[key] = value
         else:
@@ -196,7 +203,7 @@ def read_config(path: Path) -> Config:
     if "js" in langs and not single["js-root"]:
         raise CannotRun(f"{path}: lang js needs a `js-root <dir>` line (where vitest.config.ts lives)")
     return Config(tuple(langs), tests, tuple(checks), tuple(overlays), single["env"], single["python"],
-                  single["js-root"], int(single["concurrency"]), int(single["js-concurrency"]))
+                  single["js-root"], int(single["concurrency"]), int(single["js-concurrency"]), single["js-install"])
 
 
 def read_spots(path: Path) -> list[Spot]:
@@ -399,18 +406,13 @@ def shell(command: str, cwd: Path, env: dict[str, str]) -> int:
     return subprocess.run(["bash", "-c", command], cwd=cwd, env=env).returncode
 
 
-def deps(repo: Path, name: str) -> Path:
-    """`name` (a node_modules dir) in this checkout, else in the main checkout.
+def scratch_copy(repo: Path, dest: Path, config: Config, plan: Plan) -> None:
+    """Copy the working tree's tracked and unignored files, link each node_modules, apply overlays.
 
-    merge-gate runs quick in a fresh worktree of HEAD, which has none."""
-    if (repo / name).is_dir():
-        return repo / name
-    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    return Path(common).parent / name
-
-
-def scratch_copy(repo: Path, dest: Path, config: Config) -> None:
-    """Copy the working tree's tracked and unignored files, link each node_modules, apply overlays."""
+    A checkout without `<js-root>/node_modules` (merge-gate's fresh worktree) gets the
+    `js-install` command run in the scratch tree, from the branch's own lockfile, never
+    the main checkout's node_modules: another branch's lockfile can differ. It runs with
+    the account's HOME so pnpm finds its store; tests still get the throwaway HOME."""
     listing = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     names = [n for n in listing.split("\0") if n and ((repo / n).exists() or (repo / n).is_symlink())]
     if shutil.which("rsync"):
@@ -422,10 +424,13 @@ def scratch_copy(repo: Path, dest: Path, config: Config) -> None:
             shutil.copy2(repo / name, dest / name, follow_symlinks=False)
     for where in ("", config.js_root):
         rel = str(Path(where) / "node_modules") if where else "node_modules"
-        source = deps(repo, rel)
-        if source.is_dir() and not (dest / rel).exists():
-            (dest / rel).symlink_to(source)
-    for source, target in config.overlays:
+        if (repo / rel).is_dir() and not (dest / rel).exists():
+            (dest / rel).symlink_to(repo / rel)
+    if config.js_root and config.js_install and not (dest / config.js_root / "node_modules").exists():
+        env = {**plan.env, "HOME": str(Path.home())}
+        if shell(config.js_install, dest, env) != 0:
+            raise CannotRun(f"`{config.js_install}` failed; {config.js_root} has no node_modules to test with")
+    for _, source, target in plan.overlays:
         if not (repo / source).is_file():
             raise CannotRun(f"overlay {source} does not exist")
         (dest / target).parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +447,13 @@ def make_plan(repo: Path, config: Config, spots: list[Spot], env: dict[str, str]
     Carried-tests nor an overlay provides stops the run, so the tests that kill mutants are
     the ones the weekly re-apply re-runs."""
     patches = carried_patches(repo, body)
-    dests = {dest for _, dest in config.overlays}
+    overlays = []
+    for overlay in config.overlays:
+        if overlay[0] is None or overlay[0] in patches:
+            overlays.append(overlay)
+        else:
+            print(f"waiting: overlay {overlay[2]} names {overlay[0]}, not on this branch yet; not run")
+    dests = {dest for _, _, dest in overlays}
     live = []
     for spot in spots:
         if spot.patch not in patches:
@@ -458,7 +469,7 @@ def make_plan(repo: Path, config: Config, spots: list[Spot], env: dict[str, str]
     off = {t.lang for s in live for t in s.targets} - set(config.langs)
     if off:
         raise CannotRun(f"spots need lang {', '.join(sorted(off))}, which test-bed/config does not list")
-    return Plan(live, patches, env, dests)
+    return Plan(live, patches, env, dests, overlays=tuple(overlays))
 
 
 def check_targets(repo: Path, spots: list[Spot]) -> None:
@@ -592,7 +603,7 @@ def run_checks(repo: Path, config: Config, plan: Plan) -> bool:
     with tempfile.TemporaryDirectory(prefix="test-bed-") as scratch:
         tree = Path(scratch) / "tree"
         tree.mkdir()
-        scratch_copy(repo, tree, config)
+        scratch_copy(repo, tree, config, plan)
         failed = [c for c in commands if shell(c, tree, plan.env) != 0]
     for command in failed:
         print(f"FAILED CHECK: {command}")
@@ -841,7 +852,7 @@ def mutate(repo: Path, config: Config, plan: Plan, spots: list[Spot]) -> list[Mu
         with tempfile.TemporaryDirectory(prefix="test-bed-") as scratch:
             tree = Path(scratch) / "tree"
             tree.mkdir()
-            scratch_copy(repo, tree, config)
+            scratch_copy(repo, tree, config, plan)
             print(f"mutating {lang}: " + ", ".join(f"{t.file} {t.function or 'whole file'}" for t in targets))
             print(f"  against: {' '.join(tests)}")
             if lang == "js":
