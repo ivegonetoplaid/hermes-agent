@@ -7,7 +7,9 @@ python3 -I test-bed/test_testbed.py
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -87,11 +89,23 @@ class StackedPatches(unittest.TestCase):
         self.assertEqual(plan.carried_lines(self.repo, "a.py"), {2, 3})
 
     def test_the_pr_body_trailer_block_adds_to_its_patch(self):
-        body = ("## Why\n\ntext\n\nCarried-patch: pa\nUpstream-PR: none\n"
+        body = ("fix(x): title\n\n## Why\n\ntext\n\nCarried-patch: pa\nUpstream-PR: none\n"
                 "Carried-tests: tests/test_a.py tests/test_a3.py\n")
-        patches = testbed.carried_patches(self.repo, body)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            patches = testbed.carried_patches(self.repo, body)
         self.assertEqual(patches["pa"].tests, ("tests/test_a.py", "tests/test_a2.py", "tests/test_a3.py"))
         self.assertEqual(patches["pb"].tests, ("tests/test_b.py",))
+        self.assertIn("tests/test_a2.py", out.getvalue())  # named in a commit only: the squash drops it
+
+    def test_merge_gates_squash_message_is_the_default_body(self):
+        message = self.repo / "msg"
+        message.write_text("fix(x): t\n\nCarried-patch: pb\nCarried-tests: tests/test_b2.py\n", "utf-8")
+        os.environ["MERGE_GATE_MESSAGE_FILE"] = str(message)
+        self.addCleanup(os.environ.pop, "MERGE_GATE_MESSAGE_FILE")
+        body = testbed.squash_message(None)
+        self.assertEqual(testbed.carried_patches(self.repo, body)["pb"].tests, ("tests/test_b.py", "tests/test_b2.py"))
+        self.assertEqual(testbed.squash_message(str(self.repo / "PATCHES.md")), (self.repo / "PATCHES.md").read_text())
 
     def test_after_the_squash_one_commit_holds_the_patch(self):
         self.git("checkout", "-q", "-b", "squashed", self.p1 + "~1")
