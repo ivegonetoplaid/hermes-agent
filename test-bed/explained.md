@@ -15,3 +15,53 @@ Why: <why this mutant cannot do harm>
 Daedalus: <review; recommend skip>
 Approved-by: David YYYY-MM-DD
 ```
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:430 ConditionalExpression: if (row.pinned) { => true
+Why: the extra `mirrored.add` only happens for a row saying pinned=false. Every cached id is still in the pin set at pull time, because the unpinned pass earlier in the same reconcile drops the rest. So the pull's unpin branch runs next and deletes both pinId and row.id from `mirrored`, undoing the add before anything reads it.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:590 CallExpression: unverified.delete(id) => ;
+Why: the id has just gone into `pending`, and the flush below moves it to `mirrored`. The new-pin pass checks `mirrored`/`pending` before `unverified`, the unpinned pass clears all three together, and settleCachedPin only re-adds to `mirrored` an id already there. The one place a leftover entry used to show was a gateway switch: `resetSessionPinMirror` cleared `mirrored`/`pending` but not `unverified`, so the reseed's unpinned pass PATCHed the leftover id false on the new gateway (checker probe P2). That was the real bug P1, fixed by clearing `unverified` in the reset (test: session-pin-boot.test.ts, "does not send the old gateway's unsettled cached pins to the new one as unpins"). With that fix a leftover entry changes no PATCH and no pin. Rerun after the fix: checker probes P1–P7, all session-pin*.test.ts, the bed's model and unpin overlays, and the model widened to seeds 1–560 give the same failures for the mutant as for the original.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 BooleanLiteral: if (!reseed) { => reseed
+Why: this listener only matters for an id that is new to the set yet still in `unverified`. That cannot happen: every reconcile starts by dropping from `unverified` each id the set no longer holds, and this listener calls reconcile right after. During a reseed the reconcile re-adds the whole set to `unverified`, so deleting new ids first is undone. The bed's pin model, run over 482 more seeds, did not separate this mutant or the next six from the original.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 ConditionalExpression: if (!reseed) { => true
+Why: same as the `=> reseed` mutant on this line. Outside a reseed it is the original; inside one, the reconcile that follows re-adds every id in the set to `unverified`.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 ConditionalExpression: if (!reseed) { => false
+Why: skipping the listener's delete is harmless because no id new to the set is ever in `unverified`. Each reconcile's unpinned pass drops every `unverified` id the set no longer holds, and the only pin added inside a skipped re-entrant reconcile is one the pull adopted from a row it had just settled.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:625 BlockStatement: if (!reseed) { => {}
+Why: same as `if (!reseed) { => false`: the block's delete never finds an id to remove.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:628 BlockStatement: for (const id of next) { => {}
+Why: same as `if (!reseed) { => false`: the loop's delete never finds an id to remove.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:629 ConditionalExpression: if (!before.has(id)) { => false
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:629 BlockStatement: if (!before.has(id)) { => {}
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:630 CallExpression: unverified.delete(id) => ;
+Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
