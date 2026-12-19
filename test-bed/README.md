@@ -24,7 +24,7 @@ Hermes; nothing here mutates code no carried patch changes.
 - `test-bed/quick --base <ref>`: each change. Runs every carried patch's `Carried-tests`, the bed's own tests and each `check` line. Then it mutates the functions named by the spots whose files changed since `<ref>`, running only that spot's patch `Carried-tests` plus the bed tests its `Check:` names. Exit 0 green, 1 survivor or failing check, 2 could not run.
 - `test-bed/full`: before a release. Same, for every spot, and writes the result JSON the `release` gate reads. It refuses (NOT RUN) when a spot names a patch the branch does not carry.
 
-Both need the checkout's dev environment (`scripts/run-in-hermes-env` must work, and `apps/desktop/node_modules` must exist: `pnpm install --frozen-lockfile --ignore-scripts --filter 'hermes...'`). Never run `pnpm install` without `--ignore-scripts` in a worktree: its lifecycle scripts install git hooks into the shared `.git/hooks`.
+Both need the checkout's dev environment (`scripts/run-in-hermes-env` must work). A checkout with `apps/desktop/node_modules` lends it to the scratch tree; one without (merge-gate's fresh worktree) gets config's `js-install` (`pnpm install --offline --frozen-lockfile --ignore-scripts --filter 'hermes...'`) run in the scratch tree, from the branch's own lockfile and the local pnpm store, never another checkout's node_modules. Never run `pnpm install` without `--ignore-scripts` in a worktree: its lifecycle scripts install git hooks into the shared `.git/hooks`.
 
 ## Install the tools
 
@@ -41,16 +41,16 @@ Keep the vitest and vite versions equal to `apps/desktop`'s. mutmut runs under t
 
 - Two languages in one bed (`lang py`, `lang js`). Each `Where:` file is routed by its extension.
 - No `src` lines. The tests come from `Carried-tests:` trailers between `PATCHES.md`'s `Base:` commit and HEAD, so the bed runs what the weekly re-apply runs. A patch is judged as it will land, one squash commit: its `Carried-patch:` commit plus every later commit on its own PR branch (a commit belongs to the newest patch commit it descends from, so a fix round merged up the stack stays with its patch). Its tests are the union of those commits' trailers; `quick --body-file <PR body>` adds the body's trailer block, which becomes the squash's message (without the flag, the squash message merge-gate writes to `$MERGE_GATE_MESSAGE_FILE`, when set, as `fleet-update carried-check` reads it). Mutation covers every line any of those commits last changed. A spot id starts with its patch (`pr<n>-`). A spot whose patch is not on the branch waits in `quick`.
-- A `Check:` line may name only tests in its patch's `Carried-tests` or a bed `overlay`. `overlay <source> <dest>` copies a bed test into the scratch tree, so the bed's own tests never touch Hermes' tree.
+- A `Check:` line may name only tests in its patch's `Carried-tests` or a bed `overlay`. `overlay <source> <dest>` copies a bed test into the scratch tree, so the bed's own tests never touch Hermes' tree. `overlay-for <patch> <source> <dest>` does the same for a test of one patch, and waits (prints `waiting:`, copies and runs nothing) while that patch is not on the branch, as its spot does.
 - mutmut skips decorated functions, and FastAPI handlers are decorated. In the scratch copy only, the driver rewrites a named target's `@decorator def f` as `def f` followed by `f = decorator(f)`, so the route serves mutmut's trampoline.
 - A named function that yields no mutant is NOT RUN, not green.
 - `concurrency` sets the mutmut children and `js-concurrency` the StrykerJS runners. A StrykerJS runner is a vitest process with jsdom and the desktop store graph; 6 of them were OOM-killed under a 4 GiB cap, so the default is 2.
 
 ## Files
 
-- `config`: `lang`, `test <lang> <command>` with `{tests}`, `env`, `python`, `js-root`, `concurrency`, `js-concurrency`, `overlay`, `check` and `check-for <patch> <command>`.
+- `config`: `lang`, `test <lang> <command>` with `{tests}`, `env`, `python`, `js-root`, `js-install`, `concurrency`, `js-concurrency`, `overlay`, `overlay-for <patch> <source> <dest>`, `check` and `check-for <patch> <command>`.
 - `cant-fail.md`: the spots. `quick` and `full` read each spot's `Where:` and `Check:` lines.
-- `explained.md`: survivors David approved as not a bug.
+- `explained.md`: survivors the operator approved as not a bug.
 - `tests/`: the bed's own tests, copied in by `overlay` lines.
 - `reviews/`: the test reviewer's reports.
 - `testbed.py`: the driver behind `quick` and `full`. Fix it here when it breaks.
