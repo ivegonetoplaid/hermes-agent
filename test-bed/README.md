@@ -40,7 +40,7 @@ Keep the vitest and vite versions equal to `apps/desktop`'s. mutmut runs under t
 ## How this bed differs from the template
 
 - Two languages in one bed (`lang py`, `lang js`). Each `Where:` file is routed by its extension.
-- No `src` lines. The tests come from the patch commits' `Carried-tests:` trailers between `PATCHES.md`'s `Base:` commit and HEAD, so the bed runs what the weekly re-apply runs. A spot id starts with its patch (`pr<n>-`). A spot whose patch is not on the branch waits in `quick`.
+- No `src` lines. The tests come from `Carried-tests:` trailers between `PATCHES.md`'s `Base:` commit and HEAD, so the bed runs what the weekly re-apply runs. A patch is judged as it will land, one squash commit: its `Carried-patch:` commit plus every later commit on its own PR branch (a commit belongs to the newest patch commit it descends from, so a fix round merged up the stack stays with its patch). Its tests are the union of those commits' trailers; `quick --body-file <PR body>` adds the body's trailer block, which becomes the squash's message. Mutation covers every line any of those commits last changed. A spot id starts with its patch (`pr<n>-`). A spot whose patch is not on the branch waits in `quick`.
 - A `Check:` line may name only tests in its patch's `Carried-tests` or a bed `overlay`. `overlay <source> <dest>` copies a bed test into the scratch tree, so the bed's own tests never touch Hermes' tree.
 - mutmut skips decorated functions, and FastAPI handlers are decorated. In the scratch copy only, the driver rewrites a named target's `@decorator def f` as `def f` followed by `f = decorator(f)`, so the route serves mutmut's trampoline.
 - A named function that yields no mutant is NOT RUN, not green.
@@ -54,3 +54,4 @@ Keep the vitest and vite versions equal to `apps/desktop`'s. mutmut runs under t
 - `tests/`: the bed's own tests, copied in by `overlay` lines.
 - `reviews/`: the test reviewer's reports.
 - `testbed.py`: the driver behind `quick` and `full`. Fix it here when it breaks.
+- `test_testbed.py`: the driver's own tests, run by a `check` line.
