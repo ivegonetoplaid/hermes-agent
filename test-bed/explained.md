@@ -65,3 +65,8 @@ Approved-by: David 2026-12-19
 Why: same as `if (!reseed) { => false`: the delete never finds an id to remove.
 Daedalus: checked the why against the code; recommend skip.
 Approved-by: David 2026-12-19
+
+## pr169393-unpin-writes-durable: apps/desktop/src/store/session-pin-sync.ts:787 ConditionalExpression: .filter(candidate => (target ? sessionMatchesStoredId(target, candidate) : candidate === id)) => false
+Why: the mutant replaces only the no-row branch, `candidate === id`. That branch can only pick `id` itself out of the set. The next line, `new Set([...held, id])`, adds `id` anyway, so `aliases` comes out the same. StrykerJS confirms the `target ?` branch is killed by the new test for a row passed from an unloaded slice.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
