@@ -181,6 +181,28 @@ describe('getSession dial priority', () => {
   })
 })
 
+describe('getSession pinned flag', () => {
+  // GET /api/sessions/{id} serves the SQLite cell (0/1). Pin sync reads a
+  // non-boolean flag as "backend predates pinning" and PATCHes a cached pin
+  // true over the server's 0, so an unpin made elsewhere never sticks.
+  it.each([
+    [0, false],
+    [1, true],
+    [false, false],
+    [true, true]
+  ])('serves pinned %j as %j', async (served, expected) => {
+    hermesApi.mockResolvedValue({ id: 'sess-p', pinned: served } as never)
+
+    expect((await getSession('sess-p')).pinned).toBe(expected)
+  })
+
+  it('leaves a row from a backend without the flag without one', async () => {
+    hermesApi.mockResolvedValue({ id: 'sess-old' } as never)
+
+    expect(await getSession('sess-old')).not.toHaveProperty('pinned')
+  })
+})
+
 describe('setSessionArchived profile scoping', () => {
   it('carries the owning profile in the PATCH body', async () => {
     // Same class as the unscoped DELETE: the PATCH handler reads its target DB
