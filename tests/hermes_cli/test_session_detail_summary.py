@@ -56,6 +56,39 @@ def test_get_session_detail_returns_unread_last_active_and_preview(tmp_path: Pat
     assert detail_unread["preview"] == "First question here"
 
 
+def test_get_session_detail_keeps_a_read_chat_read_after_a_heartbeat(tmp_path: Path, monkeypatch):
+    """A helper heartbeat moves the activity clock but writes no message: the single-chat route
+    (Desktop's refresh after a remote pin/rename/archive or an open by id) must agree with the
+    list that the read chat has nothing unseen, and still flip on a real new reply."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    sid = SessionId("chat-heartbeat-1")
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(NewSession(session_id=sid, source="desktop", model="test-model"))
+        t1 = time.time() - 60.0
+        store.messages.append(sid, NewMessage(role="user", content="Question", timestamp=t1))
+        store.messages.append(sid, NewMessage(role="assistant", content="Answer", timestamp=t1 + 1.0))
+        store.sessions.set_read(sid, True)
+        store.sessions.touch_activity(sid, time.time() + 5.0, description="subagent heartbeat")
+        assert store.sessions.summary(sid, compact_rows=True).unread is False  # the Inbox reads this row
+    finally:
+        store.close()
+
+    assert asyncio.run(sessions_router.get_session_detail(str(sid)))["unread"] is False
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.messages.append(sid, NewMessage(role="assistant", content="Helper finished", timestamp=time.time() + 10.0))
+    finally:
+        store.close()
+
+    assert asyncio.run(sessions_router.get_session_detail(str(sid)))["unread"] is True
+
+
 def test_get_session_detail_resolves_linked_worktree_common_repo_root(tmp_path: Path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()

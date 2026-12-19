@@ -22,6 +22,7 @@ import {
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 // Cycle (session-states imports this module): $sessionTiles is read only inside functions.
 import { $sessionTiles } from './session-states'
+import { clearUnreadOnOpen } from './session-unread-remote'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -472,6 +473,12 @@ function ackSessionRow(row: SessionInfo): void {
   const profile = profileKeyForRow(row)
   const durableId = sessionPinId(row)
 
+  // The backend watermark is the third layer: without this the next list
+  // refresh repaints the dot the user just cleared by looking at the row.
+  if (row.unread === true) {
+    void clearUnreadOnOpen(row.id)
+  }
+
   if (Number.isFinite(row.message_count)) {
     const seen = $sessionSeenCounts.get()
     const bucket = seen[profile]
@@ -699,6 +706,12 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
+      }
+
+      // The backend watermark is stamped once on open, so every turn landing
+      // here postdates it and the row comes back unread. Keep it current.
+      if (row.unread === true) {
+        void clearUnreadOnOpen(row.id)
       }
 
       // Any lingering explicit marker for the on-screen session is stale.

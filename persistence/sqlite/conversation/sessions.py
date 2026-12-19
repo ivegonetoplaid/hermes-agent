@@ -45,7 +45,7 @@ from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_ref
 from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
-    INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
+    INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config, annotate_last_message_at,
     backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
@@ -959,6 +959,8 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
+            if row:  # the listing's unread rule: the newest message, not the activity clock
+                annotate_last_message_at(holder, [row])
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
     def search_by_id(
