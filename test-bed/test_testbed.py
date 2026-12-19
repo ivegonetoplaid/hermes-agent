@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,52 @@ class StackedPatches(unittest.TestCase):
         patches = testbed.carried_patches(self.repo)
         self.assertEqual(patches["pa"].commits, frozenset({sq}))
         self.assertEqual(patches["pa"].tests, ("tests/test_a.py", "tests/test_a2.py"))
+
+    def config(self, *lines):
+        path = self.repo / "bed-config"
+        path.write_text("\n".join(["lang py", "test py pytest {tests}", *lines]) + "\n", "utf-8")
+        return testbed.read_config(path)
+
+    def plan(self, config):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            plan = testbed.make_plan(self.repo, config, [], {}, strict=False)
+        return plan, out.getvalue()
+
+    def test_an_overlay_tied_to_a_patch_waits_while_the_patch_is_not_on_the_branch(self):
+        self.write("bed/t_b.py", "\n")
+        config = self.config("overlay-for pb bed/t_b.py tests/test_bed_b.py", "overlay bed/t_b.py tests/test_bed_any.py")
+        self.git("checkout", "-q", "pa")
+        plan, out = self.plan(config)
+        self.assertIn("waiting: overlay tests/test_bed_b.py names pb, not on this branch yet; not run", out)
+        self.assertEqual(plan.all_tests("py"), ["tests/test_a.py", "tests/test_a2.py", "tests/test_bed_any.py"])
+        tree = self.repo / "tree-pa"
+        tree.mkdir()
+        testbed.scratch_copy(self.repo, tree, config, plan)
+        self.assertFalse((tree / "tests/test_bed_b.py").exists())
+        self.git("checkout", "-q", "main")
+        plan, out = self.plan(config)
+        self.assertNotIn("waiting", out)
+        self.assertIn("tests/test_bed_b.py", plan.all_tests("py"))
+
+    def test_js_deps_come_from_the_branchs_own_install_not_the_main_checkout(self):
+        (self.repo / "app/node_modules/.bin").mkdir(parents=True)
+        (self.repo / "app/node_modules/.bin/vitest").write_text("main's\n", "utf-8")
+        self.write("app/package.json", "{}\n")
+        self.write(".gitignore", "node_modules\n")
+        self.commit("app")
+        wt = Path(self.tmp.name + "-wt")
+        self.git("worktree", "add", "-q", str(wt), "HEAD")
+        self.addCleanup(shutil.rmtree, wt, True)
+        config = self.config("lang js", "test js vitest {tests}", "js-root app",
+                             "js-install mkdir -p app/node_modules && echo \"$HOME\" > app/node_modules/own")
+        plan, _ = self.plan(config)
+        plan.env = {**os.environ, "HOME": "/nonexistent-bed-home"}
+        tree = self.repo / "tree-wt"
+        tree.mkdir()
+        testbed.scratch_copy(wt, tree, config, plan)
+        self.assertFalse((tree / "app/node_modules").is_symlink())
+        self.assertEqual((tree / "app/node_modules/own").read_text().strip(), str(Path.home()))
+        self.assertFalse((tree / "app/node_modules/.bin/vitest").exists())
 
 
 if __name__ == "__main__":
