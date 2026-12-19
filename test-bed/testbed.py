@@ -945,12 +945,24 @@ def full(repo: Path, state: Path, home: Path) -> int:
     return GREEN if passed else VERDICT
 
 
+def squash_message(body_file: str | None) -> str:
+    """The PR text the patch lands with: --body-file, else the squash message merge-gate
+    writes for its checks (MERGE_GATE_MESSAGE_FILE), else none."""
+    path = body_file or os.environ.get("MERGE_GATE_MESSAGE_FILE")
+    if not path:
+        return ""
+    if not Path(path).is_file():
+        raise CannotRun(f"PR body file {path} does not exist")
+    return Path(path).read_text("utf-8")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="test-bed")
     commands = parser.add_subparsers(dest="command", required=True)
     quick_args = commands.add_parser("quick")
     quick_args.add_argument("--base", required=True)
-    quick_args.add_argument("--body-file", help="the PR body; its trailer block adds to the patch it names")
+    quick_args.add_argument("--body-file", help="the PR body or squash message; its trailer block adds to "
+                            "the patch it names (default: $MERGE_GATE_MESSAGE_FILE, when set)")
     commands.add_parser("full")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
@@ -959,7 +971,7 @@ def main(argv: list[str]) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="test-bed-home-") as home:
             if args.command == "quick":
-                body = Path(args.body_file).read_text("utf-8") if args.body_file else ""
+                body = squash_message(args.body_file)
                 return quick(repo, args.base, Path(home), body)
             return full(repo, state, Path(home))
     except CannotRun as problem:
