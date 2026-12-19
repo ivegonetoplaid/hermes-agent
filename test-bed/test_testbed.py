@@ -104,7 +104,9 @@ class StackedPatches(unittest.TestCase):
         os.environ["MERGE_GATE_MESSAGE_FILE"] = str(message)
         self.addCleanup(os.environ.pop, "MERGE_GATE_MESSAGE_FILE")
         body = testbed.squash_message(None)
-        self.assertEqual(testbed.carried_patches(self.repo, body)["pb"].tests, ("tests/test_b.py", "tests/test_b2.py"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            patches = testbed.carried_patches(self.repo, body)
+        self.assertEqual(patches["pb"].tests, ("tests/test_b.py", "tests/test_b2.py"))
         self.assertEqual(testbed.squash_message(str(self.repo / "PATCHES.md")), (self.repo / "PATCHES.md").read_text())
 
     def test_after_the_squash_one_commit_holds_the_patch(self):
