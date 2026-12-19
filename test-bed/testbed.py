@@ -3,8 +3,8 @@
 
 Implements the test-bed contract in the agents repo, references/test-kit.md, with the
 fork's extensions (test-bed/README.md, "How this bed differs from the template"):
-two languages in one bed, tests chosen from the patch commits' `Carried-tests:`
-trailers, spots tied to the patch their `pr<n>-` id names, and mutation limited to
+two languages in one bed, tests chosen from the `Carried-tests:` trailers of every
+commit of each patch (and the PR body's, with --body-file), spots tied to the patch their `pr<n>-` id names, and mutation limited to
 the functions each spot's `Where:` line names. Everything runs in a scratch copy, so
 the repo itself is never written.
 
@@ -89,8 +89,10 @@ class Spot:
 
 @dataclass(frozen=True)
 class Patch:
+    """One carried patch as it will land: every commit of its PR, and their Carried-tests."""
+
     id: str
-    commit: str
+    commits: frozenset[str]
     tests: tuple[str, ...]
 
 
@@ -130,9 +132,9 @@ class Plan:
         return files
 
     def carried_lines(self, repo: Path, file: str) -> set[int]:
-        """Lines of `file` at HEAD that a carried patch commit last changed (git blame)."""
+        """Lines of `file` at HEAD that a carried patch last changed, in any of its commits (git blame)."""
         if file not in self.blame:
-            commits = {p.commit for p in self.patches.values()}
+            commits = set().union(*(p.commits for p in self.patches.values()))
             out = git(repo, "blame", "--porcelain", "HEAD", "--", file)
             lines = set()
             for header in re.finditer(r"^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$", out, re.M):
@@ -307,16 +309,54 @@ def patches_base(repo: Path) -> str:
     return match.group(1)
 
 
-def carried_patches(repo: Path) -> dict[str, Patch]:
-    """Patch id -> its commit and `Carried-tests`, for every patch commit in Base..HEAD."""
+def carried_patches(repo: Path, body: str = "") -> dict[str, Patch]:
+    """Patch id -> the commits and `Carried-tests` it lands with, for Base..HEAD.
+
+    A patch lands as one squash commit (homelab fleet-update runbook, 9.1), so before
+    the squash it is all its PR's commits: its `Carried-patch:` commit and every commit
+    after it on its own branch. A commit belongs to the newest patch commit it descends
+    from, so a fix round merged up into a later PR stays with the patch below. The
+    patch's tests are the union of its commits' `Carried-tests:`, plus those in `body`'s
+    trailer block (the PR body, which becomes the squash's message) for the patch the
+    block names."""
     fmt = "%H%x1f%(trailers:key=Carried-patch,valueonly,separator=%x20)%x1f" \
           "%(trailers:key=Carried-tests,valueonly,separator=%x20)%x1e"
-    found: dict[str, Patch] = {}
-    for record in git(repo, "log", f"--format={fmt}", f"{patches_base(repo)}..HEAD").split("\x1e"):
-        parts = record.strip().split("\x1f")
-        if len(parts) == 3 and parts[1].strip():
-            pid = parts[1].strip()
-            found[pid] = Patch(pid, parts[0], tuple(parts[2].split()))
+    log = git(repo, "log", "--topo-order", f"--format={fmt}", f"{patches_base(repo)}..HEAD")
+    # strip("\n"), not strip(): str.strip() counts the \x1f separators as whitespace
+    records = [r.strip("\n").split("\x1f") for r in log.split("\x1e") if r.strip()]
+    heads = [(sha, pid.strip()) for sha, pid, _ in records if pid.strip()]  # newest first
+    below = {sha: set(git(repo, "rev-list", "--ancestry-path", f"{sha}..HEAD").split()) | {sha}
+             for sha, _ in heads}
+    commits: dict[str, set[str]] = {}
+    tests: dict[str, list[str]] = {}
+    for sha, _, carried in reversed(records):  # oldest first, so tests keep trailer order
+        owner = next((pid for head, pid in heads if sha in below[head]), None)
+        if owner:
+            commits.setdefault(owner, set()).add(sha)
+            tests.setdefault(owner, []).extend(carried.split())
+    block = body_trailers(repo, body)
+    if block.get("Carried-patch") in tests:
+        pid = block["Carried-patch"]
+        missing = [t for t in tests[pid] if t not in block.get("Carried-tests", "").split()]
+        if missing:
+            print(f"warning: {pid}'s commits name {' '.join(missing)} in Carried-tests, but the PR body "
+                  "does not, so its squash commit will not")
+        tests[pid].extend(block.get("Carried-tests", "").split())
+    return {pid: Patch(pid, frozenset(commits[pid]), tuple(dict.fromkeys(tests[pid]))) for pid in commits}
+
+
+def body_trailers(repo: Path, body: str) -> dict[str, str]:
+    """The trailer block at the end of a PR body, as git reads a commit message's, keys joined."""
+    if not body.strip():
+        return {}
+    run = subprocess.run(["git", "-C", str(repo), "interpret-trailers", "--parse", "--unfold"],
+                         input=body, capture_output=True, text=True)
+    if run.returncode != 0:
+        raise CannotRun(f"git interpret-trailers failed: {run.stderr.strip()}")
+    found: dict[str, str] = {}
+    for line in run.stdout.splitlines():
+        key, _, value = line.partition(":")
+        found[key.strip()] = " ".join(filter(None, [found.get(key.strip(), ""), value.strip()]))
     return found
 
 
@@ -395,12 +435,13 @@ def scratch_copy(repo: Path, dest: Path, config: Config) -> None:
 # ---------------------------------------------------------------- planning
 
 
-def make_plan(repo: Path, config: Config, spots: list[Spot], env: dict[str, str], strict: bool) -> Plan:
+def make_plan(repo: Path, config: Config, spots: list[Spot], env: dict[str, str], strict: bool,
+              body: str = "") -> Plan:
     """Tie each spot to its patch. A spot whose patch is not on the branch waits (quick) or
     stops the run (full). A spot whose Check names a test that neither its patch's
     Carried-tests nor an overlay provides stops the run, so the tests that kill mutants are
     the ones the weekly re-apply re-runs."""
-    patches = carried_patches(repo)
+    patches = carried_patches(repo, body)
     dests = {dest for _, dest in config.overlays}
     live = []
     for spot in spots:
@@ -843,12 +884,12 @@ def classify(repo: Path, plan: Plan, mutants: list[Mutant], targets: list[Target
     return survivors, other
 
 
-def prepare(repo: Path, home: Path, strict: bool) -> tuple[Config, Plan, set]:
+def prepare(repo: Path, home: Path, strict: bool, body: str = "") -> tuple[Config, Plan, set]:
     bed = repo / "test-bed"
     config = read_config(bed / "config")
     spots = read_spots(bed / "cant-fail.md")
     env = capture_env(repo, config, home)
-    plan = make_plan(repo, config, spots, env, strict)
+    plan = make_plan(repo, config, spots, env, strict, body)
     check_targets(repo, plan.spots)
     problem = tool_problem({t.lang for s in plan.spots for t in s.targets}, env)
     if problem:
@@ -856,8 +897,8 @@ def prepare(repo: Path, home: Path, strict: bool) -> tuple[Config, Plan, set]:
     return config, plan, read_explained(bed / "explained.md")
 
 
-def quick(repo: Path, base: str, home: Path) -> int:
-    config, plan, explained = prepare(repo, home, strict=False)
+def quick(repo: Path, base: str, home: Path, body: str = "") -> int:
+    config, plan, explained = prepare(repo, home, strict=False, body=body)
     touched = changed_files(repo, base)
     if not run_checks(repo, config, plan):
         return VERDICT
@@ -907,7 +948,9 @@ def full(repo: Path, state: Path, home: Path) -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="test-bed")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("quick").add_argument("--base", required=True)
+    quick_args = commands.add_parser("quick")
+    quick_args.add_argument("--base", required=True)
+    quick_args.add_argument("--body-file", help="the PR body; its trailer block adds to the patch it names")
     commands.add_parser("full")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
@@ -916,7 +959,8 @@ def main(argv: list[str]) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="test-bed-home-") as home:
             if args.command == "quick":
-                return quick(repo, args.base, Path(home))
+                body = Path(args.body_file).read_text("utf-8") if args.body_file else ""
+                return quick(repo, args.base, Path(home), body)
             return full(repo, state, Path(home))
     except CannotRun as problem:
         print(f"test bed NOT RUN: {problem}", file=sys.stderr)
