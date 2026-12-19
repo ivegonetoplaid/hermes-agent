@@ -140,6 +140,40 @@ def test_an_undone_turn_after_a_read_keeps_the_session_read(db):
     assert _row(db, "s1")["unread"] is False
 
 
+def test_activity_on_a_read_chat_with_no_active_message_keeps_it_read(db):
+    """A chat whose only turn was undone or refused holds no active message. Activity after the read
+    (a heartbeat, a tool tick) is still nothing new on screen, so the read chat stays read."""
+    from persistence.sqlite.conversation._store.sessions import touch_session_activity
+
+    create_session(db, session_id="s1", source="cli")
+    append_message(db, session_id="s1", role="user", content="a prompt that was taken back")
+    set_session_read(db, "s1")
+    read_at = _last_read(db, "s1")
+    assert read_at
+    db._write_sql("UPDATE messages SET active = 0 WHERE session_id = 's1'", ())
+
+    touch_session_activity(db, "s1", ts=read_at + 60, description="tool tick")
+    row = _row(db, "s1")
+    assert row["last_active"] > read_at
+    assert row["unread"] is False
+
+
+def test_every_chat_in_one_listing_gets_its_newest_message(db):
+    """The sidebar lists many chats in one call; each one with a message after its read shows unread."""
+    for sid in ("s1", "s2"):
+        create_session(db, session_id=sid, source="cli")
+        append_message(db, session_id=sid, role="user", content="hi")
+        set_session_read(db, sid)
+
+    time.sleep(0.01)  # health: allow HX013 -- the new messages must postdate the read watermarks
+    for sid in ("s1", "s2"):
+        append_message(db, session_id=sid, role="assistant", content="a reply the user has not seen")
+
+    rows = {s["id"]: s for s in list_sessions_rich(db, include_archived=True)}
+    assert rows["s1"]["unread"] is True
+    assert rows["s2"]["unread"] is True
+
+
 def _read_then_compact(db, tail):
     from persistence.sqlite.conversation._store.messages import archive_and_compact
 
