@@ -179,6 +179,24 @@ describe('cached pins after a connection rescope (#152798, #157222)', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
+  it("does not send the old gateway's unsettled cached pins to the new one as unpins", async () => {
+    window.localStorage.setItem(`${PIN_KEY}.remote.${encodeURIComponent('https://gw-a.example')}`, '["only-a"]')
+
+    const { $pinnedSessionIds, setConnection } = await bootWithCachedPins([])
+
+    setConnection(remote('https://gw-a.example'))
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['only-a'])
+    patch.mockClear()
+
+    // No row ever answered for `only-a` on A; B's set does not have it.
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
   it('still pushes a pin the user makes on the new gateway', async () => {
     const { $pinnedSessionIds, $sessions, pinSession, setConnection } = await bootWithCachedPins([])
 
