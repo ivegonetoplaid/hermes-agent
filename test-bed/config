@@ -17,5 +17,7 @@ overlay test-bed/tests/test_task_echo_property.py tests/tools/test_testbed_task_
 overlay test-bed/tests/test_session_search_property.py tests/hermes_cli/test_testbed_session_search_property.py
 overlay test-bed/tests/session-pin-model.test.ts apps/desktop/src/store/session-pin-model.testbed.test.ts
 overlay test-bed/tests/session-pin-unpin.test.ts apps/desktop/src/store/session-pin-unpin.testbed.test.ts
+# The driver's own tests: each patch's tests and lines come from all its commits.
+check python3 -I test-bed/test_testbed.py
 # Hand-planted check: every app and SDK unpin goes through unpinSessionSynced.
 check-for pr169393 ! grep -rn --include='*.ts' --include='*.tsx' --exclude='*.test.ts' --exclude='*.test.tsx' 'unpinSession(' apps/desktop/src/app apps/desktop/src/sdk
