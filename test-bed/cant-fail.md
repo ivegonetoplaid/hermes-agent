@@ -1,0 +1,33 @@
+# Can't-fail spots: hermes-agent fork (carried patches only)
+
+One section per spot where a carried patch can fail silently. Upstream Hermes is
+upstream's to test; nothing here covers code no carried patch changes. Each spot
+id starts with the patch it guards (`pr<n>-`), as `PATCHES.md` and the patch
+commit's `Carried-patch:` trailer name it. `quick` and `full` read the `Where:`
+line (`path, function()`, several joined by `; `) and the test files named on the
+`Check:` line. Each of those files is either in that patch's `Carried-tests:` or a
+test-bed overlay (`test-bed/config`).
+
+## pr148419-echo-cut-is-marked
+Harm: a delegation receipt or completion notice shows a cut-down brief with no sign it was cut. The parent agent then treats the fragment as the whole goal and re-dispatches it, so a child does the wrong work silently. A cap of 0 must echo verbatim.
+Where: agent/completion_notices/rendering.py, _task_echo(); agent/completion_notices/rendering.py, _echo_pointer(); agent/subagents/batch.py, _dispatched_payload()
+Check: tests/tools/test_delegate_task_echo.py, plus a Hypothesis property over (text, limit) in tests/tools/test_testbed_task_echo_property.py. The output either equals the whitespace-collapsed text, or is its first `limit` chars + "...". The pointer line appears exactly when some text was longer than `limit` > 0. The delegated task_list goals are left unchanged. mutmut.
+Approved-by: David 2026-12-18
+
+## pr167819-cached-pin-no-replay
+Harm: a pin read from Desktop's localStorage (at boot or after a gateway switch) is PATCHed pinned=true over a newer unpin from another client (Kyllene or a second Desktop). The unpin is silently undone. The reverse also counts: a pin David makes right after a boot or switch is taken for a cached pin and never reaches state.db, so the server's auto-archive sweep can later hide that chat.
+Where: apps/desktop/src/store/session-pin-sync.ts, reconcileInner(); apps/desktop/src/store/session-pin-sync.ts, pullRemotePins(); apps/desktop/src/store/session-pin-sync.ts, settleCachedPin(); apps/desktop/src/store/session-pin-sync.ts, resetSessionPinMirror(); apps/desktop/src/store/session-pin-sync.ts, watchSessionPins(); apps/desktop/src/api/sessions.ts, getSession()
+Check: apps/desktop/src/store/session-pin-boot.test.ts (from the PR), apps/desktop/src/store/session-pin-sync.test.ts and apps/desktop/src/api/sessions.test.ts (the detail row's 0/1 `pinned` read as a boolean), plus a model test in apps/desktop/src/store/session-pin-model.testbed.test.ts. Random sequences of {boot with cached set, server page with pinned true/false/absent, user pin, user unpin, rescope, PATCH reject, late stale page} must satisfy: (a) no PATCH pinned=true for an id the server row says false, unless David pinned it after the last boot or rescope, or the row has no `pinned` field (old backend); (b) every pin David makes reaches a PATCH pinned=true for that row's profile and connection; (c) every PATCH targets the loaded row's own profile and connection. StrykerJS.
+Approved-by: David 2026-12-18
+
+## pr169393-unpin-writes-durable
+Harm: an unpin from any surface (sidebar, tile, command center, drag, SDK) clears only the local cache. state.db keeps pinned=1, so the next list page or Kyllene re-lists the chat as pinned. Or the pinned=false is written to a same-id chat in another profile or on another connection.
+Where: apps/desktop/src/store/session-pin-sync.ts, unpinSessionSynced(); apps/desktop/src/store/session-pin-sync.ts, writePin()
+Check: apps/desktop/src/store/session-pin-sync.test.ts `describe('unpinSessionSynced')` (from the PR), plus new cases in apps/desktop/src/store/session-pin-unpin.testbed.test.ts: a same-id twin in another profile keeps its flag; every lineage alias in the set is dropped. Also a check line (`check-for pr169393` in test-bed/config): `grep` finds no `unpinSession(` call under apps/desktop/src/app or apps/desktop/src/sdk, except the dead-session prune, which keeps it by design. StrykerJS.
+Approved-by: David 2026-12-18
+
+## pr151689-search-no-loss
+Harm: the title-first reorder drops a matching chat from search results it should be in, or shows one conversation twice or under a dead compression segment. Opening that result opens the wrong session. It must also keep the source include/exclude filters.
+Where: hermes_cli/web_routers/sessions.py, search_sessions()
+Check: tests/hermes_cli/test_web_server_session_search_titles.py (from the PR) and tests/hermes_cli/test_web_server_session_search.py, plus a Hypothesis property on a throwaway store in tests/hermes_cli/test_testbed_session_search_property.py: random sessions (titles, message text, sources, compression lineages, one branch) and a needle drawn from them. Results hold one entry per lineage, under the live tip id. No excluded source appears. Every session whose title equals the needle appears when the matching lineages fit within `limit`. Title hits come before content-only hits. The result count is min(limit, matching lineages). mutmut.
+Approved-by: David 2026-12-18
