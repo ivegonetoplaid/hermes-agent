@@ -37,3 +37,10 @@ Harm: a reply already shown on screen is hidden from the chat when a helper's co
 Where: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts, automationPromptRows(); apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts, handleMessageStart()
 Check: apps/desktop/src/app/session/hooks/use-message-stream/helper-wake-fold.test.tsx (the repro: a reply, then a helper-woken turn that calls a tool and answers; the first reply must stay visible) and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.test.tsx (from the PR), and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts (the bed's own, from test-bed/tests/). StrykerJS on the hand-off card code.
 Approved-by: David 2026-12-19
+
+## unread-means-unseen
+Patch: unread-heartbeat
+Harm: a chat David has fully read shows as unread on Desktop, web or a phone client, or a chat with a message he hasn't seen shows as read.
+Where: persistence/sqlite/conversation/_store/sessions.py, session_unread(); persistence/sqlite/conversation/_store/sessions.py, annotate_last_message_at(); apps/desktop/src/store/session-unread.ts, ackSessionRow(); apps/desktop/src/store/session-unread.ts, ingestRows()
+Check: tests/persistence_sqlite/conversation/test_session_read_state.py (server: activity without a message keeps a read chat read; a new message makes it unread; a compaction summary is not new), apps/desktop/src/store/session-unread-onscreen.test.ts (the chat on screen keeps the server read stamp current) and apps/desktop/src/store/session-unread.test.ts (Desktop unread bookkeeping: acking the seen count on open, clearing the lingering marker, seeding first sight, keeping the on-screen count current). mutmut on the two server functions, StrykerJS on the two Desktop functions.
+Approved-by: David 2026-12-19

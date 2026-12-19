@@ -1087,12 +1087,34 @@ def set_session_read(holder: StoreHolder, session_id: str, read: bool = True) ->
 
 
 def session_unread(session_row: dict[str, Any]) -> bool:
-    """Unread = activity postdates the ``last_read_at`` watermark (NULL = read)."""
+    """Unread = content postdates the ``last_read_at`` watermark (NULL = read). Content is the newest
+    message (``last_message_at``) when the row carries it, so an activity-only stamp (a subagent
+    heartbeat, a tool tick) never re-marks a read chat; rows without it keep ``last_active``."""
     last_read = session_row.get("last_read_at")
     if last_read is None:
         return False
-    last_active = session_row.get("last_active") or session_row.get("started_at")
-    return float(last_active or 0) > float(last_read)
+    if "last_message_at" in session_row:
+        content = session_row.get("last_message_at") or session_row.get("started_at")
+    else:
+        content = session_row.get("last_active") or session_row.get("started_at")
+    return float(content or 0) > float(last_read)
+
+
+def annotate_last_message_at(holder: StoreHolder, sessions: list[dict[str, Any]]) -> None:
+    """Set ``last_message_at`` on each row, batched: the newest active message's timestamp, None when empty.
+    A compaction's summary row is skipped: it is stamped at compaction time but holds nothing new."""
+    ids = list(dict.fromkeys(str(s["id"]) for s in sessions if s.get("id")))
+    newest: dict[str, float] = {}
+    for chunk in _id_chunks(ids):
+        marks = ",".join("?" * len(chunk))
+        for row in holder._read_all(
+            f"SELECT session_id, MAX(timestamp) AS at FROM messages "
+            f"WHERE session_id IN ({marks}) AND active = 1 AND _compressed_summary = 0 GROUP BY session_id",
+            list(chunk),
+        ):
+            newest[row["session_id"]] = row["at"]
+    for s in sessions:
+        s["last_message_at"] = newest.get(str(s.get("id")))
 
 
 _SESSION_COMPACT_EXCLUDED = frozenset(
@@ -1307,8 +1329,10 @@ def list_recent_sessions_bounded(
     for row in rows:
         session = _session_row_dict(row)
         session["preview"] = _shape_preview(session.pop("_preview_raw", ""))
-        session["unread"] = session_unread(session)
         sessions.append(session)
+    annotate_last_message_at(holder, sessions)
+    for session in sessions:
+        session["unread"] = session_unread(session)
     return sessions
 
 
@@ -1482,6 +1506,7 @@ def list_sessions_rich(
         from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
         hydrate_branch_first_messages(holder, sessions)
     # last_read_at is lineage-stamped, so root and tip watermarks agree.
+    annotate_last_message_at(holder, sessions)
     for s in sessions:
         s["unread"] = session_unread(s)
     return sessions

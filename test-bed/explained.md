@@ -122,6 +122,16 @@ Why: `start` is always defined here. The early return above needs a non-empty `d
 Daedalus: checked the why against the code; recommend skip.
 Approved-by: David 2026-12-19
 
+## unread-means-unseen: persistence.sqlite.conversation._store.sessions.x_annotate_last_message_at__mutmut_24: newest[row["session_id"]] = row["at"] => newest[row["SESSION_ID"]] = row["at"]
+Why: `holder._read_all` returns `sqlite3.Row` objects, and their key lookup ignores case. `row["SESSION_ID"]` reads the same column as `row["session_id"]`.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
+## unread-means-unseen: persistence.sqlite.conversation._store.sessions.x_annotate_last_message_at__mutmut_26: newest[row["session_id"]] = row["at"] => newest[row["session_id"]] = row["AT"]
+Why: same as mutmut_24: `sqlite3.Row` key lookup ignores case, so `row["AT"]` reads the `at` column.
+Daedalus: checked the why against the code; recommend skip.
+Approved-by: David 2026-12-19
+
 ## pr169393-unpin-writes-durable: apps/desktop/src/store/session-pin-sync.ts:787 ConditionalExpression: .filter(candidate => (target ? sessionMatchesStoredId(target, candidate) : candidate === id)) => false
 Why: the mutant replaces only the no-row branch, `candidate === id`. That branch can only pick `id` itself out of the set. The next line, `new Set([...held, id])`, adds `id` anyway, so `aliases` comes out the same. StrykerJS confirms the `target ?` branch is killed by the new test for a row passed from an unloaded slice.
 Daedalus: checked the why against the code; recommend skip.
