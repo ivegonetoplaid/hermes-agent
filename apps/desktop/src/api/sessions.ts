@@ -675,10 +675,15 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
+  // The detail route serves `pinned` as the SQLite 0/1 the list routes turn
+  // into a boolean. Pin sync reads a non-boolean as "no flag on this backend"
+  // and re-pushes a cached pin over the server's 0, so convert it here.
   return hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
-  })
+  }).then(session =>
+    typeof session.pinned === 'number' ? { ...session, pinned: session.pinned !== 0 } : session
+  )
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes
