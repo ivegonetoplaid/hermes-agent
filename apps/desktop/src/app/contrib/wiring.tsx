@@ -39,7 +39,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
-import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
@@ -77,6 +77,7 @@ import {
   setMessages
 } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
+import { unpinSessionSynced } from '@/store/session-pin-sync'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -1059,7 +1060,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     const pinId = session ? sessionPinId(session) : sessionId
 
     if ($pinnedSessionIds.get().includes(pinId)) {
-      unpinSession(pinId)
+      unpinSessionSynced(pinId, session)
     } else {
       pinSession(pinId)
     }

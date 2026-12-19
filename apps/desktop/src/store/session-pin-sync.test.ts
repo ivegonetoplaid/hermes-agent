@@ -43,6 +43,7 @@ import {
   localPinToggleCount,
   resetSessionPinMirror,
   settleRemotePinWrite,
+  unpinSessionSynced,
   watchSessionPins
 } from './session-pin-sync'
 
@@ -1084,5 +1085,79 @@ describe('Portal session caches', () => {
     expect($portalNonExplicitShelfSessions.get()['["local","research"]'][0].pinned).toBe(false)
     // Clearing the cached copy is a repaint, never another PATCH.
     expect(patch.mock.calls.length).toBe(calls)
+  })
+})
+
+describe('unpinSessionSynced', () => {
+  it('clears a backend-flag-only pin this client never tracked', async () => {
+    // The sidebar renders server-flagged pins the local set does not hold
+    // (rows surfaced through slices pullRemotePins never reads, or ids orphaned
+    // by a rescope that wiped the mirror bookkeeping). Unpin must still reach
+    // the durable flag: filtering a set that never held the id is a no-op.
+    const flagged = row('flagged', { pinned: true, profile: 'p1' })
+    $sessions.set([flagged])
+    await flush()
+    resetSessionPinMirror()
+    $pinnedSessionIds.set([])
+    await flush()
+    patch.mockClear()
+
+    unpinSessionSynced('flagged', flagged)
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('flagged', false, 'p1')
+    expect($pinnedSessionIds.get()).not.toContain('flagged')
+  })
+
+  it('drops every local alias of a compression lineage and writes the root id once', async () => {
+    const tip = row('tip', { _lineage_ids: ['root'], _lineage_root_id: 'root', pinned: true })
+    $sessions.set([tip])
+    $pinnedSessionIds.set(['root'])
+    await flush()
+    patch.mockClear()
+
+    // The click can surface under either identity; the durable write is the root.
+    unpinSessionSynced('tip', tip)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch.mock.calls.filter(call => call[1] === false)).toEqual([['root', false, undefined]])
+  })
+
+  it('drops every alias of a row the caller passes that no loaded slice holds', async () => {
+    // A row the sidebar shows from a slice the pull never reads: no page will
+    // unpin the other aliases later, so the click itself must drop them all.
+    const tip = row('far-tip', { _lineage_ids: ['far-root'], _lineage_root_id: 'far-root', pinned: true })
+    $sessions.set([])
+    $pinnedSessionIds.set(['far-root', 'far-tip', 'keep'])
+    await flush()
+    patch.mockClear()
+
+    unpinSessionSynced('far-tip', tip)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['keep'])
+    expect(patch.mock.calls.filter(call => call[1] === false)).toEqual([['far-root', false, undefined]])
+  })
+
+  it('a stale page arriving after a synced unpin does not re-adopt the pin', async () => {
+    const flagged = row('ghost', { pinned: true })
+    $sessions.set([flagged])
+    await flush()
+    resetSessionPinMirror()
+    $pinnedSessionIds.set([])
+    await flush()
+    patch.mockClear()
+
+    unpinSessionSynced('ghost', flagged)
+    await flush()
+
+    // A list request issued before the PATCH lands still carrying pinned=1:
+    // the write guard fences it, so the user's unpin is not silently undone.
+    $sessions.set([row('ghost', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch.mock.calls.filter(call => call[1] === true)).toHaveLength(0)
   })
 })
