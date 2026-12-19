@@ -36,4 +36,4 @@ Approved-by: David 2026-12-18
 Harm: a reply already shown on screen is hidden from the chat when a helper's completion starts a new turn, so David misses it. Desktop folds it under the next "Worked for" line until a reload.
 Where: apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.ts, automationPromptRows(); apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts, handleMessageStart()
 Check: apps/desktop/src/app/session/hooks/use-message-stream/helper-wake-fold.test.tsx (the repro: a reply, then a helper-woken turn that calls a tool and answers; the first reply must stay visible) and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt.test.tsx (from the PR), and apps/desktop/src/app/session/hooks/use-message-stream/automation-prompt-rows.testbed.test.ts (the bed's own, from test-bed/tests/). StrykerJS on the hand-off card code.
-Approved-by: pending
+Approved-by: David 2026-12-19
