@@ -246,23 +246,59 @@ def parse_where(spot: str, part: str) -> Target:
     return Target(spot, file, name)
 
 
-DAVID_APPROVED = re.compile(r"Approved-by: David (\d{4}-\d{2}-\d{2})")
-DAEDALUS = re.compile(r"Daedalus: \S.*")
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# BEGIN portable explained reader
+def parse_explained(text, evidence_reader):
+    """Return exact heading tails. evidence_reader(basename) returns bytes or None."""
+    import hashlib
+    import re
+    from datetime import datetime
 
+    def david(lines):
+        if not any(re.fullmatch(r"Daedalus: \S.*", line) for line in lines):
+            return False
+        if not any(not line.startswith(("Approved-by:", "Daedalus:")) for line in lines):
+            return False
+        for line in lines:
+            approval = re.fullmatch(r"Approved-by: David (\d{4}-\d{2}-\d{2})", line)
+            if approval:
+                try:
+                    datetime.strptime(approval[1], "%Y-%m-%d")
+                except ValueError:
+                    continue
+                return True
+        return False
 
-def read_explained(path: Path) -> set[str]:
-    """Headings (`<spot-id>: <mutant>`, exact text) of each complete explained.md
-    section: outside ``` and ~~~ fences, with a why, a `Daedalus: <review>` line
-    and `Approved-by: David YYYY-MM-DD` on a real date. Same rules, line for
-    line, as approved_explanations() in dotfiles' release, so quick never passes
-    an entry release refuses. Change both together."""
-    if not path.is_file():
-        return set()
-    sections: list[dict] = []
+    identity = r"([a-z][a-z0-9]*(?:-[a-z0-9]+)*)"
+    record = re.compile(
+        r"Why: \S[^\n]*\n"
+        rf"Builder: {identity}\n"
+        rf"Reviewer: {identity} dismiss\n"
+        r"Daedalus: dismiss\n"
+        r"Evidence: ([A-Za-z0-9][A-Za-z0-9_.-]*) sha256:([0-9a-f]{64})"
+    )
+
+    def joint(heading, lines):
+        match = record.fullmatch("\n".join(lines))
+        if not match or not re.fullmatch(r"\S.*?: \S.*", heading):
+            return False
+        builder, reviewer, name, digest = match.groups()
+        if len({who.replace("-", "") for who in (builder, reviewer, "daedalus")}) != 3:
+            return False
+        try:
+            data = evidence_reader(name)
+            if data is None or hashlib.sha256(data).hexdigest() != digest:
+                return False
+            proof = data.decode("utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return False
+        return ([line for line in proof if line.startswith("## ")] == ["## " + heading]
+                and any(re.fullmatch(r"Observed: \S.*", line) for line in proof)
+                and any(re.fullmatch(r"Control: \S.*", line) for line in proof))
+
+    sections = {}
     current, fence = None, None
-    for line in path.read_text("utf-8").split("\n"):
-        opener = FENCE.match(line)
+    for line in text.split("\n"):
+        opener = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if fence:
             if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence) \
                     and not line[opener.end():].strip():
@@ -272,29 +308,49 @@ def read_explained(path: Path) -> set[str]:
             fence = opener.group(1)
             continue
         if line.startswith("#"):
-            current = {"heading": line[3:], "why": False, "daedalus": False, "approved": False} \
-                if line.startswith("## ") else None
-            if current:
-                sections.append(current)
-            continue
-        if current is None or not line.strip():
-            continue
-        approval = DAVID_APPROVED.fullmatch(line)
-        if approval:
-            current["approved"] = current["approved"] or real_date(approval.group(1))
-        elif DAEDALUS.fullmatch(line):
-            current["daedalus"] = True
-        elif not line.startswith(("Approved-by:", "Daedalus:")):
-            current["why"] = True
-    return {s["heading"] for s in sections if s["why"] and s["daedalus"] and s["approved"]}
+            current = [] if line.startswith("## ") else None
+            if current is not None:
+                sections.setdefault(line[3:], []).append(current)
+        elif current is not None and line.strip():
+            current.append(line)
+
+    approved = set()
+    for heading, bodies in sections.items():
+        for lines in bodies:
+            # Joint fields must never double as a legacy explanation.
+            if any(re.match(r"\s*(Builder|Reviewer|Evidence)\s*:", line, re.I) for line in lines):
+                valid = len(bodies) == 1 and joint(heading, lines)
+            else:
+                valid = david(lines)
+            if valid:
+                approved.add(heading)
+                break
+    return approved
+# END portable explained reader
 
 
-def real_date(text: str) -> bool:
-    try:
-        datetime.strptime(text, "%Y-%m-%d")
-    except ValueError:
-        return False
-    return True
+def read_explained(path: Path, *, repo: Path | None = None) -> set[str]:
+    if not path.is_file():
+        return set()
+
+    def evidence(name):
+        bed = path.parent
+        file = bed / "evidence" / name
+        if bed.is_symlink() or file.parent.is_symlink() or file.is_symlink() or not file.is_file():
+            return None
+        data = file.read_bytes()
+        if repo is not None:
+            # Full ignores untracked files. A local note must not clear HEAD.
+            entry = git(repo, "ls-tree", "HEAD", "--", str(file.relative_to(repo)))
+            if not entry.startswith(("100644 blob ", "100755 blob ")):
+                return None
+            blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", entry.split()[2]],
+                                  capture_output=True)
+            if blob.returncode or blob.stdout != data:
+                return None
+        return data
+
+    return parse_explained(path.read_text("utf-8"), evidence)
 
 
 # ---------------------------------------------------------------- git and the patch set
@@ -905,7 +961,7 @@ def prepare(repo: Path, home: Path, strict: bool, body: str = "") -> tuple[Confi
     problem = tool_problem({t.lang for s in plan.spots for t in s.targets}, env)
     if problem:
         raise CannotRun(problem)
-    return config, plan, read_explained(bed / "explained.md")
+    return config, plan, read_explained(bed / "explained.md", repo=repo)
 
 
 def quick(repo: Path, base: str, home: Path, body: str = "") -> int:

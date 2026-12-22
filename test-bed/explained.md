@@ -1,21 +1,33 @@
 # Explained survivors
 
-One section per can't-fail survivor that David approved as not a bug. Write each entry outside any code fence; an entry inside a fence does not count. Each entry has:
+Use one unfenced section per exact survivor. Never mix routes or borrow fields from another section. For David's approval include:
 
 - The heading `## <spot-id>: <mutant>`, with the spot and the mutant text copied exactly as the full-run JSON has them.
 - A line with the why.
 - A `Daedalus: <review>` line.
-- `Approved-by: David YYYY-MM-DD`, on a real date. Without it the survivor is not explained.
+- `Approved-by: David YYYY-MM-DD`, on a real date.
 
 The fenced block below is only a shape:
 
 ```
-
 ## <spot-id>: <mutant>
 Why: <why this mutant cannot do harm>
 Daedalus: <review; recommend skip>
 Approved-by: David YYYY-MM-DD
 ```
+
+Only for proven equivalence, use a unique heading and these five ordered lines instead:
+
+```
+## <spot-id>: <mutant>
+Why: <why the behavior is unchanged>
+Builder: forge
+Reviewer: gauge dismiss
+Daedalus: dismiss
+Evidence: sample.txt sha256:<64 lowercase hex digits>
+```
+
+Replace the example IDs and filename. Commit a plain file in `test-bed/evidence/` with the same heading, `Observed: <comparison>` and `Control: <harm caught by the check>`. Hash its exact bytes. Never include private logs or run evidence. Check the real builder, independent reviewer, both votes and the comparison. Missing or wrong diagnostics block. Uncertainty, disagreement or a trade-off goes to David. See `references/test-kit.md` in agents.
 
 ## pr167819-cached-pin-no-replay: apps/desktop/src/store/session-pin-sync.ts:430 ConditionalExpression: if (row.pinned) { => true
 Why: the extra `mirrored.add` only happens for a row saying pinned=false. Every cached id is still in the pin set at pull time, because the unpinned pass earlier in the same reconcile drops the rest. So the pull's unpin branch runs next and deletes both pinId and row.id from `mirrored`, undoing the add before anything reads it.

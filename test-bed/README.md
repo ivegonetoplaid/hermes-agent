@@ -50,7 +50,8 @@ Keep the vitest and vite versions equal to `apps/desktop`'s. mutmut runs under t
 
 - `config`: `lang`, `test <lang> <command>` with `{tests}`, `env`, `python`, `js-root`, `js-install`, `concurrency`, `js-concurrency`, `overlay`, `overlay-for <patch> <source> <dest>`, `check` and `check-for <patch> <command>`.
 - `cant-fail.md`: the spots. `quick` and `full` read each spot's `Where:` and `Check:` lines.
-- `explained.md`: survivors the operator approved as not a bug.
+- `explained.md`: exact survivors approved by David or dismissed jointly by an independent non-builder and Daedalus. See the two formats in that file.
+- `evidence/`: committed comparisons and harmful controls for joint dismissals. Both reviewers must reproduce them and check diagnostic delivery, meaning and recovery. Missing or wrong diagnostics block even if the return value is unchanged.
 - `tests/`: the bed's own tests, copied in by `overlay` lines.
 - `reviews/`: the test reviewer's reports.
 - `testbed.py`: the driver behind `quick` and `full`. Fix it here when it breaks.
