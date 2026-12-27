@@ -17,7 +17,7 @@ Not covered: web extraction, keyed or managed-gateway routes for the ring vendor
 **Triggers.** Only the provider's own response to a covered search starts a cooldown:
 
 - HTTP 429 or 503.
-- Exa keyless only: an HTTP 200 text payload shorter than 800 characters containing `free MCP rate limit` (the case in upstream PR #147484). It is a failed, rate-limited search, not an empty success.
+- Exa keyless only: an HTTP 200 response to a search whose text is a standalone throttle notice (the case in upstream PR #147484): Exa's own message, shorter than 800 characters, containing `free MCP rate limit`, with no parsed search result. This holds whether or not the tool result is marked `isError`. It is a failed, rate-limited search, not an empty success. Not triggers: a valid parsed result (a result block with a URL) that quotes the notice or the phrase, however short; text that only echoes the submitted query, with or without `isError`; any HTTP 202.
 
 A status reported for a target page is not a provider throttle. Error text that merely mentions a rate limit or a status code, such as an echoed query, starts no cooldown. HTTP 402 alone and all other failures behave as before.
 
@@ -42,7 +42,7 @@ All checks use synthetic responses, a temporary Hermes home and a controlled clo
 | 1 | Each covered provider returns 429, then 503, with `Retry-After: 120` | Cooldown of 120 s; no calls to it before then; calls resume afterwards |
 | 2 | `Retry-After` as a future HTTP date; then absent, garbage, `inf`, `nan`; then a past date | Date honored; 30 s for the next four; no wait for the past date |
 | 3 | Record 120 s then 10 s, and in the reverse order | 120 s wins both times |
-| 4 | Exa 200 throttle notice; a long page quoting the phrase; the same notice from another vendor | Only the first cools |
+| 4 | Exa keyless 200 standalone notice, without and with `isError`. Controls: a short (under 800) and a long valid parsed result, each quoting the whole notice or the phrase; a non-notice reply echoing a query that contains the phrase, without and with `isError`; the notice with status 202; a standalone message of 800 characters or more; the same notice from another vendor | Only the two standalone notices cool; valid parsed results are returned as results |
 | 5 | 402; 400 whose text echoes "429 slow down"; extraction of a page reporting origin 429 | No cooldown; existing result unchanged |
 | 6 | **Multi-process:** process A receives 429; separately started process B, same home, searches | B makes no call to that provider and uses the allowed fallback without sleeping |
 | 7 | Two processes record different deadlines concurrently | The later deadline survives |

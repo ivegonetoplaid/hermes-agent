@@ -25,6 +25,7 @@ HOSTS = {
     "api.firecrawl.dev": "firecrawl", "api.keenable.ai": "keenable",
 }
 EXA_NOTICE = "You've hit Exa's free MCP rate limit. Add an API key to continue."
+EXA_PHRASE_QUERY = "Exa free MCP rate limit"
 
 
 def _mcp(text, **result):
@@ -197,18 +198,17 @@ def test_a_success_does_not_clear_a_cooldown_recorded_while_it_was_in_flight(net
 def test_exa_notice_in_a_200_is_a_throttle(net, clock):
     configure("exa", only=("exa", "parallel"))
     net.reply("exa", 200, _mcp(EXA_NOTICE), Retry_After="45")
-    assert search()["data"]["served_by"] == "parallel"
+    assert search(EXA_PHRASE_QUERY)["data"]["served_by"] == "parallel"
     assert backoff.retry_at("keyless-exa") == clock.now + 45
     search()
     assert net.calls == ["exa", "parallel", "parallel"]
 
 
 @pytest.mark.parametrize("length, cools", [(799, True), (800, False)])
-def test_only_a_short_exa_text_is_the_notice(net, clock, length, cools):
+def test_only_a_short_standalone_exa_message_is_the_notice(net, clock, length, cools):
     alone("exa")
-    result = f"Title: Limits\nURL: https://limits.example/\nHighlights:\n{EXA_NOTICE} "
-    net.reply("exa", 200, _mcp(result.ljust(length, "x")))
-    assert search()["success"] is not cools
+    net.reply("exa", 200, _mcp(f"{EXA_NOTICE} ".ljust(length, "x")))
+    search()
     assert (backoff.retry_at("keyless-exa") is not None) is cools
 
 
@@ -227,11 +227,30 @@ def test_exa_notice_counts_only_in_a_200_and_also_as_a_tool_error(net, clock, st
     assert net.calls == ["exa"] * (1 if cools else 2)
 
 
-def test_a_short_exa_result_about_rate_limits_is_a_result(net, clock):
+@pytest.mark.parametrize("query, quote, length", [
+    ("q", "The free plan has a rate limit of ten requests.", 0),
+    ("q", "What the free MCP rate limit means.", 0),
+    (EXA_PHRASE_QUERY, EXA_NOTICE, 0),
+    ("q", EXA_NOTICE, 800),
+], ids=["other-limit", "phrase", "notice", "long-notice"])
+def test_an_exa_result_that_quotes_a_rate_limit_is_a_result(net, clock, query, quote, length):
     alone("exa")
-    net.reply("exa", 200, _mcp("Title: MCP servers and API rate limits\nURL: https://limits.example/\n"
-                               "Highlights:\nThe free plan has a rate limit of ten requests."))
-    assert search()["data"]["web"][0]["url"] == "https://limits.example/"
+    text = f"Title: MCP servers and API rate limits\nURL: https://limits.example/\nHighlights:\n{quote} "
+    net.reply("exa", 200, _mcp(text.ljust(length, "x")))
+    result = search(query)
+    assert result["success"], result["error"]
+    assert result["data"]["web"][0]["url"] == "https://limits.example/"
+    assert backoff.retry_at("keyless-exa") is None
+
+
+@pytest.mark.parametrize("query, is_error", [
+    (EXA_PHRASE_QUERY, False), (EXA_PHRASE_QUERY, True),
+    ("You've hit Exa's free MCP rate limit.", False), (EXA_NOTICE, True),
+], ids=["phrase", "phrase-error", "pasted-sentence", "pasted-notice-error"])
+def test_an_exa_reply_that_echoes_the_query_is_not_the_notice(net, clock, query, is_error):
+    alone("exa")
+    net.reply("exa", 200, _mcp(f"No results found for query: {query}", isError=is_error))
+    search(query)
     assert backoff.retry_at("keyless-exa") is None
 
 

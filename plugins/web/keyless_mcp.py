@@ -58,17 +58,21 @@ def _is_rate_limitish(message: str) -> bool:
 
 
 # Exa's free tier answers a throttled search with HTTP 200 and this notice as text, with or without
-# ``isError``; as ordinary text it would read as a success with no rows (upstream PR #147484). The
-# length bound keeps real results that quote the phrase. When the query itself holds the phrase, a
-# result or error may just repeat it, so only Exa's fuller wording counts.
+# ``isError``; as ordinary text it would read as a success with no rows (upstream PR #147484). Text
+# that parses into a result is never the notice, whatever it quotes. When the query itself holds the
+# phrase, other text may just repeat it, so only text that opens with Exa's own wording counts.
 _EXA_THROTTLE_PHRASE = "free mcp rate limit"
 _EXA_THROTTLE_WORDING = "you've hit exa's free mcp rate limit"
 _EXA_THROTTLE_MAX_CHARS = 800
 
 
 def _is_exa_throttle_notice(text: str, query: str) -> bool:
-    wanted = _EXA_THROTTLE_WORDING if _EXA_THROTTLE_PHRASE in query.lower() else _EXA_THROTTLE_PHRASE
-    return len(text) < _EXA_THROTTLE_MAX_CHARS and wanted in text.lower()
+    if len(text) >= _EXA_THROTTLE_MAX_CHARS:
+        return False
+    message = text.strip().lower()
+    if _EXA_THROTTLE_PHRASE in query.lower():
+        return message.startswith(_EXA_THROTTLE_WORDING)
+    return _EXA_THROTTLE_PHRASE in message
 
 
 # A free tier that refuses this client (401/402/403: anonymous access revoked, IP reputation gate)
@@ -237,7 +241,8 @@ def mcp_call(url: str, tool: str, arguments: dict[str, Any], timeout: int = _TIM
     except KeylessMCPError as exc:
         text, failure = str(exc), exc
     if (url == EXA_MCP_URL and tool == "web_search_exa" and response.status_code == 200
-            and _is_exa_throttle_notice(text, arguments["query"])):
+            and _is_exa_throttle_notice(text, arguments["query"])
+            and (failure is not None or not _parse_exa_search_text(text, 1))):
         raise KeylessMCPError(f"rate limit: {text.strip()[:200]}", throttle_headers=response.headers) from failure
     if failure is not None:
         raise failure
