@@ -216,14 +216,18 @@ def http_status_detail(response: Any) -> str:
 def http_get_json(
     label: str, url: str, *, params: dict[str, Any], headers: dict[str, str], timeout: int,
     logger: logging.Logger, reach_target: Optional[str] = None,
+    on_http_error: Optional[Callable[[httpx.Response], None]] = None,
 ) -> tuple[Any, Optional[dict[str, Any]]]:
     """GET ``url`` and parse JSON → ``(data, None)`` or ``(None, failure_dict)``.
-    ``reach_target`` overrides the "Could not reach ..." subject (SearXNG includes its URL)."""
+    ``reach_target`` overrides the "Could not reach ..." subject (SearXNG includes its URL).
+    ``on_http_error`` sees the vendor's >=400 response before it becomes a failure."""
     try:
         resp = httpx.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         logger.warning("%s HTTP error: %s", label, exc)
+        if on_http_error is not None:
+            on_http_error(exc.response)
         return None, search_fail(f"{label} returned HTTP {exc.response.status_code}")
     except httpx.RequestError as exc:
         logger.warning("%s request error: %s", label, exc)

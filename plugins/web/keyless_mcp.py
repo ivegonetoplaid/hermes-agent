@@ -14,6 +14,7 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
+from agent import web_search_backoff as backoff
 from plugins.web._common import (
     document as _page, exa_crawl_status, is_origin_http_error, keenable_origin_error, origin_http_error, page_error as _page_error, search_fail,
     search_ok, vendor_error_entry, web_hit as _row,
@@ -33,7 +34,13 @@ _TIMEOUT_SECONDS = 30
 
 
 class KeylessMCPError(RuntimeError):
-    """A keyless MCP call failed (transport, rate limit, or tool error)."""
+    """A keyless MCP call failed (transport, rate limit, or tool error). ``response`` is the vendor's
+    own HTTP error response; ``throttle_headers`` is set when a 200 was really a throttle."""
+
+    def __init__(self, message: str, *, response: Any = None, throttle_headers: Any = None) -> None:
+        super().__init__(message)
+        self.response = response
+        self.throttle_headers = throttle_headers
 
 
 _RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "ratelimit", "too many requests", "429", "quota exceeded", "slow down")
@@ -48,6 +55,20 @@ _VENDOR_HINTS = {
 def _is_rate_limitish(message: str) -> bool:
     """Heuristic: does an error message look like free-tier throttling?"""
     return any(marker in (message or "").lower() for marker in _RATE_LIMIT_MARKERS)
+
+
+# Exa's free tier answers a throttled search with HTTP 200 and this notice as text, with or without
+# ``isError``; as ordinary text it would read as a success with no rows (upstream PR #147484). The
+# length bound keeps real results that quote the phrase. When the query itself holds the phrase, a
+# result or error may just repeat it, so only Exa's fuller wording counts.
+_EXA_THROTTLE_PHRASE = "free mcp rate limit"
+_EXA_THROTTLE_WORDING = "you've hit exa's free mcp rate limit"
+_EXA_THROTTLE_MAX_CHARS = 800
+
+
+def _is_exa_throttle_notice(text: str, query: str) -> bool:
+    wanted = _EXA_THROTTLE_WORDING if _EXA_THROTTLE_PHRASE in query.lower() else _EXA_THROTTLE_PHRASE
+    return len(text) < _EXA_THROTTLE_MAX_CHARS and wanted in text.lower()
 
 
 # A free tier that refuses this client (401/402/403: anonymous access revoked, IP reputation gate)
@@ -80,12 +101,17 @@ def _fail_msg(vendor: str, kind: str, exc: Any, *, other_backends: bool = True) 
 
 def _search(vendor: str, rows: Callable[[], list[dict[str, Any]]], catch: Any = (), fmt: Optional[Callable[[Exception], str]] = None) -> dict[str, Any]:
     """``search_ok(rows())``; :class:`KeylessMCPError` → standard vendor hint, exception
-    types in ``catch`` → ``fmt(exc)``; anything else propagates."""
+    types in ``catch`` → ``fmt(exc)``; anything else propagates. A throttle from the vendor
+    itself starts its shared cooldown."""
     try:
         return search_ok(rows())
     except KeylessMCPError as exc:
+        if exc.throttle_headers is not None:
+            backoff.record_throttle(backoff.keyless(vendor), exc.throttle_headers)
+        backoff.record_response(backoff.keyless(vendor), exc.response)
         return search_fail(_fail_msg(vendor, "search", exc))
     except catch as exc:
+        backoff.record_response(backoff.keyless(vendor), getattr(exc, "response", None))
         return search_fail(fmt(exc) if fmt is not None else str(exc))
 
 
@@ -204,8 +230,18 @@ def mcp_call(url: str, tool: str, arguments: dict[str, Any], timeout: int = _TIM
     except requests.RequestException as exc:
         raise KeylessMCPError(f"request failed: {exc}") from exc
     if response.status_code >= 400:
-        raise KeylessMCPError(f"HTTP {response.status_code}: {_response_text(response)[:300]}")
-    return _parse_mcp_body(_response_text(response))
+        raise KeylessMCPError(f"HTTP {response.status_code}: {_response_text(response)[:300]}", response=response)
+    failure = None
+    try:
+        text = _parse_mcp_body(_response_text(response))
+    except KeylessMCPError as exc:
+        text, failure = str(exc), exc
+    if (url == EXA_MCP_URL and tool == "web_search_exa" and response.status_code == 200
+            and _is_exa_throttle_notice(text, arguments["query"])):
+        raise KeylessMCPError(f"rate limit: {text.strip()[:200]}", throttle_headers=response.headers) from failure
+    if failure is not None:
+        raise failure
+    return text
 
 
 # --- Parallel (search.parallel.ai) — JSON text payloads -----------------------
@@ -329,7 +365,9 @@ def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     response = getattr(requests, method)(f"{KEENABLE_API_URL}{path}", headers=headers, timeout=_TIMEOUT_SECONDS, **kwargs)
     if response.status_code >= 400:
         body = _response_text(response).strip()
-        raise KeylessMCPError(keenable_origin_error(response.status_code, body) or f"HTTP {response.status_code}: {body[:300]}")
+        if origin := keenable_origin_error(response.status_code, body):
+            raise KeylessMCPError(origin)
+        raise KeylessMCPError(f"HTTP {response.status_code}: {body[:300]}", response=response)
     return response.json()
 
 
@@ -419,18 +457,42 @@ def _walk_ring(name: str, kind: str, call, throttled) -> tuple:
 def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any]:
     """Rate limits and vendor refusals (HTTP 401/402/403/5xx) advance to the next
     vendor, other errors stop the walk (a malformed query fails everywhere).
-    ``data.served_by`` is set when the serving vendor differs from *name*."""
+    ``data.served_by`` is set when the serving vendor differs from *name*. A vendor still
+    cooling down is passed over without a request."""
+    cooling: list[str] = []
+    failures: list[dict[str, Any]] = []
 
-    def _throttled(result: dict[str, Any]) -> bool:
-        return not result.get("success") and _is_search_failover_eligible(result.get("error", ""))
+    def _call(vendor: str) -> Optional[dict[str, Any]]:
+        if backoff.retry_at(backoff.keyless(vendor)) is not None:
+            cooling.append(vendor)
+            return None
+        result = _KEYLESS_SEARCHERS[vendor](query, limit)
+        if not result["success"]:
+            failures.append(result)
+            if backoff.retry_at(backoff.keyless(vendor)) is not None:  # throttled by this very call
+                cooling.append(vendor)
+        return result
 
-    order, vendor, result, exhausted = _walk_ring(name, "search", lambda v: _KEYLESS_SEARCHERS[v](query, limit), _throttled)
+    def _throttled(result: Optional[dict[str, Any]]) -> bool:
+        return result is None or (not result["success"] and _is_search_failover_eligible(result["error"]))
+
+    order, vendor, result, exhausted = _walk_ring(name, "search", _call, _throttled)
     if not order:
         return search_fail(_ALL_PAID_MSG)
-    if exhausted:
-        result["error"] = f"{result.get('error', '')} (all keyless vendors unavailable: {', '.join(order)})"
-    elif result.get("success") and vendor != name:
-        result.setdefault("data", {})["served_by"] = vendor
+    if not exhausted and result.get("success"):
+        if vendor != name:
+            result["data"]["served_by"] = vendor
+        return result
+    if not failures:
+        result = search_fail(f"Every allowed keyless vendor asked for a pause, so no request was sent ({', '.join(order)}).")
+    else:
+        result = failures[-1]
+        if cooling:  # keep every reason: the last error is not the whole story
+            result["error"] = "; ".join([*(f["error"] for f in failures), f"asked for a pause: {', '.join(cooling)}."])
+        if exhausted:
+            result["error"] = f"{result['error']} (all keyless vendors unavailable: {', '.join(order)})"
+    if exhausted or cooling:
+        backoff.add_retry_time(result, map(backoff.keyless, order))
     return result
 
 
