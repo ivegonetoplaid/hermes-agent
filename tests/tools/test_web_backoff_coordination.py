@@ -149,8 +149,11 @@ def start(stub, tmp_path):
     user_home.mkdir()
 
     def _start(hermes_home, query):
-        env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if name in os.environ}
-        env |= {"HOME": str(user_home), "USERPROFILE": str(user_home), "HERMES_HOME": str(hermes_home),
+        # The import path and MUTANT_UNDER_TEST let the test bed's mutation run reach the worker too.
+        env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "MUTANT_UNDER_TEST")
+               if name in os.environ}
+        env |= {"PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+                "HOME": str(user_home), "USERPROFILE": str(user_home), "HERMES_HOME": str(hermes_home),
                 "BRAVE_SEARCH_API_KEY": KEY, "HERMES_DISABLE_LAZY_INSTALLS": "1", "PYTHONUTF8": "1",
                 "PYTHONDONTWRITEBYTECODE": "1"}
         worker = subprocess.Popen(
