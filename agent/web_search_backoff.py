@@ -82,21 +82,16 @@ def record_throttle(access: str, headers: Any) -> None:
     if wait <= 0:
         return
     now = time.time()
-    deadline = now + wait
-    stored = _deadlines(access)
-    if deadline > max(stored.values(), default=_NO_DEADLINE):
-        path = _state_dir() / f"web-search-{access}.{uuid.uuid4().hex}.json"
-        try:
-            atomic_write_text(path, json.dumps({"retry_at": deadline}))
-        except OSError as exc:
-            logger.warning("Could not store the web search cooldown for %s: %s", access, exc)
-            return
-    # Only expired files go: removing a live one could hide a cooldown from a process mid-read.
-    for old_path, old_deadline in stored.items():
-        if _NO_DEADLINE < old_deadline <= now:
+    # Only expired files go: removing a live or unreadable one could hide a cooldown from another process.
+    for path, deadline in _deadlines(access).items():
+        if _NO_DEADLINE < deadline <= now:
             with suppress(OSError):
-                old_path.unlink()
-    logger.info("Web search provider %s asked for a pause of %.0fs", access, wait)
+                path.unlink()
+    path = _state_dir() / f"web-search-{access}.{uuid.uuid4().hex}.json"
+    try:
+        atomic_write_text(path, json.dumps({"retry_at": now + wait}))
+    except OSError as exc:
+        logger.warning("Could not store the web search cooldown for %s: %s", access, exc)
 
 
 def record_response(access: str, response: Any) -> None:

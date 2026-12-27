@@ -8,6 +8,7 @@ requests that stub received. Exa is the only keyless vendor left enabled, so the
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,6 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from agent import web_search_backoff as backoff
+from hermes_constants import get_hermes_home
 from tests.waiting import wait_until
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -283,12 +286,19 @@ def overlaps(stub, launch, tmp_path):
     Round N holds both replies until both requests are in flight, stops the short-deadline process
     before its Nth file operation, and lets the long-deadline one run to its end. The short one then
     finishes and a third search reads what is left. Rounds go on until there is no Nth operation.
+    Every round's home starts with the same expired cooldown, so both processes try to clear it.
     """
     short, long = launch(tmp_path), launch(tmp_path)
+    expired = configure(tmp_path / "expired", rescue=False)
+    stub.throttle["expired"] = "1"
+    ask(long, expired, "expired")
+    assert "429" in answer(long)["result"]["error"]
+    expiry = time.monotonic() + 1.5
+    wait_until(lambda: time.monotonic() > expiry, timeout=10)
     rounds = []
     while not rounds or rounds[-1]["paused"]:
         step = len(rounds) + 1
-        home = configure(tmp_path / f"overlap-{step}", rescue=False)
+        home = Path(shutil.copytree(expired, tmp_path / f"overlap-{step}"))
         queries = f"short-{step}", f"long-{step}"
         stub.throttle |= dict(zip(queries, ("60", "3600")))
         stub.hold |= {query: threading.Event() for query in queries}
@@ -297,14 +307,15 @@ def overlaps(stub, launch, tmp_path):
         wait_until(lambda: set(queries) <= set(stub.queries(BRAVE)), timeout=WORKER_TIMEOUT)
 
         stub.hold[queries[0]].set()
-        paused = answer(short).get("paused")
+        reply = answer(short)
+        paused = reply.get("paused")
         stub.hold[queries[1]].set()
         outcome = answer(long)
         if paused:
             send(short, "go on")
-            answer(short)
+            reply = answer(short)
         ask(long, home, f"probe-{step}")
-        rounds.append({"paused": paused, "long": outcome, "probe": answer(long)["result"]})
+        rounds.append({"paused": paused, "short": reply, "long": outcome, "probe": answer(long)["result"]})
     assert len(rounds) > 1, "the throttled search never touched its home, so nothing overlapped"
     return rounds
 
@@ -319,6 +330,47 @@ def test_later_deadline_survives_every_overlap_of_two_processes(overlaps):
 def test_a_search_never_waits_for_another_process_using_the_state(overlaps):
     assert [(r["paused"], r["long"]["sleeps"]) for r in overlaps if r["long"]["sleeps"]] == []
     assert [r["long"]["result"]["error"] for r in overlaps if "429" not in r["long"]["result"]["error"]] == []
+
+
+def test_a_search_survives_another_process_clearing_the_same_expired_cooldown(overlaps):
+    clearing = [r for r in overlaps if r["paused"] and r["paused"][0] == "os.remove"]
+    assert clearing, "no search was stopped just before it cleared the expired cooldown"
+    assert [r["short"]["result"]["error"] for r in clearing if "429" not in r["short"]["result"]["error"]] == []
+
+
+needs_permissions = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs file permissions that stop this user")
+
+
+@needs_permissions
+def test_a_later_deadline_survives_a_throttle_recorded_while_it_was_unreadable():
+    backoff.record_throttle(backoff.BRAVE_FREE, {"Retry-After": "3600"})
+    [state] = (get_hermes_home() / "rate_limits").iterdir()
+    state.chmod(0)
+    assert backoff.retry_at(backoff.BRAVE_FREE) is None
+    backoff.record_throttle(backoff.BRAVE_FREE, {"Retry-After": "60"})
+    state.chmod(0o600)
+
+    deadline = backoff.retry_at(backoff.BRAVE_FREE)
+    assert deadline is not None and deadline > time.time() + 1800
+
+
+@needs_permissions
+def test_a_read_only_state_folder_is_reported_and_does_not_fail_the_caller(caplog):
+    backoff.record_throttle(backoff.BRAVE_FREE, {"Retry-After": "0.01"})
+    wait_until(lambda: backoff.retry_at(backoff.BRAVE_FREE) is None, timeout=10)
+    folder = get_hermes_home() / "rate_limits"
+    [expired] = folder.iterdir()
+    folder.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError):
+            expired.unlink()
+        backoff.record_throttle(backoff.BRAVE_FREE, {"Retry-After": "60"})
+        assert backoff.retry_at(backoff.BRAVE_FREE) is None
+    finally:
+        folder.chmod(0o700)
+    [message] = [r.getMessage() for r in caplog.records if r.name == backoff.__name__]
+    assert message.startswith("Could not store the web search cooldown for brave-free: [Errno 13]")
 
 
 def test_healthy_provider_is_unaffected_while_another_cools(stub, start, home, tmp_path):
