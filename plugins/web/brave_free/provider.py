@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
+from agent import web_search_backoff as backoff
 from plugins.web._common import BaseWebSearchProvider, http_get_json, provider_env, search_fail, search_ok, setup_schema, titled_rows
 
 logger = logging.getLogger(__name__)
@@ -28,14 +29,18 @@ class BraveFreeWebSearchProvider(BaseWebSearchProvider):
         api_key = provider_env("BRAVE_SEARCH_API_KEY")
         if not api_key:
             return search_fail("BRAVE_SEARCH_API_KEY is not set")
+        if backoff.retry_at(backoff.BRAVE_FREE) is not None:
+            return backoff.add_retry_time(
+                search_fail("Brave Search asked for a pause, so no request was sent."), [backoff.BRAVE_FREE])
         data, failure = http_get_json(
             "Brave Search", _BRAVE_ENDPOINT,
             params={"q": query, "count": max(1, min(int(limit), 20))},  # Brave caps count at 20
             headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
             timeout=15, logger=logger,
+            on_http_error=lambda response: backoff.record_response(backoff.BRAVE_FREE, response),
         )
         if failure is not None:
-            return failure
+            return backoff.add_retry_time(failure, [backoff.BRAVE_FREE])
         raw_results = (data.get("web") or {}).get("results", []) or []
         web_results = titled_rows(raw_results[:limit], "description")
         logger.info("Brave Search '%s': %d results (from %d raw, limit %d)", query, len(web_results), len(raw_results), limit)

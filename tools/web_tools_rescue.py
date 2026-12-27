@@ -97,30 +97,39 @@ def _rescue_eligible(provider) -> bool:
 
 def _rescue_search(provider_name: str, original_error: str, query: str, limit: int) -> dict:
     """Rescue a failed search via the ring; annotate the result with the original failure."""
+    from agent import web_search_backoff as backoff
     from plugins.web.keyless_mcp import search_with_failover
     logger.warning(
         "web_search backend '%s' failed (%s); one-shot keyless rescue",
         provider_name, (original_error or "")[:200],
     )
     rescued = search_with_failover(provider_name, query, limit)
+    own_retry_at = backoff.retry_at(provider_name)
     if rescued.get("success"):
+        when = f"The next call after {backoff.format_retry(own_retry_at)}" if own_retry_at else "The next call"
         rescued.setdefault("data", {}).update(
             rescued_from=provider_name,
             backend_error=(
                 f"Configured backend '{provider_name}' failed this call "
                 f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
-                f"The next call will use '{provider_name}' again."
+                f"{when} will use '{provider_name}' again."
             ),
         )
         return rescued
     # Ring also failed: the ORIGINAL error names the user's setup, so lead with it.
-    return {
+    failure = {
         "success": False,
         "error": (
             f"{original_error or 'search failed'} "
             f"(keyless rescue also failed: {rescued.get('error', 'unknown')})"
         ),
     }
+    # Each part names its own route's retry time; the caller needs the earlier of the two.
+    retry_times = [t for t in (own_retry_at and backoff.format_retry(own_retry_at), rescued.get("retry_at")) if t]
+    if retry_times:
+        failure["retry_at"] = min(retry_times)
+        failure["error"] += f" Earliest retry: {failure['retry_at']}."
+    return failure
 
 
 def _policy_blocked_result(result: dict) -> bool:

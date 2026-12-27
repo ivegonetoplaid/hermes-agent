@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from agent import web_search_backoff as backoff
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
@@ -357,13 +358,20 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             return keyless_search("Firecrawl", "firecrawl", query, limit, logger)
         logger.info("Firecrawl search: '%s' (limit=%d)", query, limit)
         client = _get_firecrawl_client("search")
+        # Selected without a key while the ring is off: still the anonymous endpoint the ring would call.
+        cooldown = [backoff.keyless("firecrawl")] if isinstance(client, _KeylessFirecrawlClient) else []
+        if any(backoff.retry_at(access) is not None for access in cooldown):
+            return backoff.add_retry_time(
+                search_fail("Firecrawl asked for a pause, so no request was sent."), cooldown)
         try:
             web_results = _extract_web_search_results(client.search(query=query, limit=limit))
             logger.info("Firecrawl: found %d search results", len(web_results))
             return search_ok(web_results)
         except Exception as exc:
             logger.warning("Firecrawl search error: %s", exc)
-            return search_fail(f"Firecrawl search failed: {exc}")
+            for access in cooldown:
+                backoff.record_response(access, getattr(exc, "response", None))
+            return backoff.add_retry_time(search_fail(f"Firecrawl search failed: {exc}"), cooldown)
 
     async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Per-URL scrape; failures become items with an ``error`` field.
