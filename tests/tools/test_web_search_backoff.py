@@ -5,6 +5,7 @@ replaced. ``net.calls`` is the list of vendors that received a request.
 """
 
 import json
+import threading
 from datetime import datetime, timedelta, UTC
 from email.utils import format_datetime
 from types import SimpleNamespace
@@ -262,6 +263,14 @@ def test_ring_starts_at_the_selected_vendor_and_a_bad_query_stops_it(net, clock)
     assert "bad query" in result["error"] and "unavailable" not in result["error"]
 
 
+def test_failover_is_logged(net, clock, caplog):
+    configure("exa")
+    backoff.record_throttle("keyless-exa", {"Retry-After": "120"})
+    with caplog.at_level("INFO", logger=keyless_mcp.__name__):
+        search()
+    assert "keyless exa search unavailable; failing over to parallel" in caplog.messages
+
+
 def test_exhausted_ring_names_every_vendor(net, clock):
     configure("exa")
     for vendor in RING:
@@ -307,6 +316,12 @@ def test_cooling_brave_is_rescued_by_the_ring(net, clock):
     assert result["data"]["rescued_from"] == "brave-free"
     assert result["data"]["backend_error"].endswith(
         f"The next call after {iso(clock.now + 120)} will use 'brave-free' again.")
+
+
+def test_rescue_without_a_cooldown_promises_the_next_call(net, clock):
+    configure("brave-free", only=("exa",))
+    net.reply("brave-free", 500, "down")
+    assert search()["data"]["backend_error"].endswith("free tier. The next call will use 'brave-free' again.")
 
 
 @pytest.mark.parametrize("off", [{"keyless_rescue": False}, {"keyless_fallback": False}])
@@ -371,6 +386,16 @@ def test_a_pause_is_logged(clock, caplog):
     with caplog.at_level("INFO", logger=backoff.__name__):
         backoff.record_throttle("brave-free", {"Retry-After": "120"})
     assert caplog.messages == ["Web search provider brave-free asked for a pause of 120s"]
+
+
+def test_a_busy_lock_is_given_up_on_and_named(clock, monkeypatch, caplog):
+    from hermes_cli.auth import _file_lock
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    lock = get_hermes_home() / "rate_limits" / "web-search-brave-free.lock"
+    with _file_lock(lock, threading.local(), 1.0, "test holder"):
+        backoff.record_throttle("brave-free", {"Retry-After": "120"})
+    assert "Timed out waiting for the web search cooldown lock" in caplog.text
+    assert backoff.retry_at("brave-free") is None
 
 
 def test_unwritable_state_leaves_the_failure_and_the_next_search_alone(net, clock, caplog):

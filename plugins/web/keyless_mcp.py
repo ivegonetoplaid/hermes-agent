@@ -469,7 +469,7 @@ def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any
         return search_fail(_ALL_PAID_MSG)
     if not exhausted and result.get("success"):
         if vendor != name:
-            result.setdefault("data", {})["served_by"] = vendor
+            result["data"]["served_by"] = vendor
         return result
     if not failures:
         result = search_fail(f"Every allowed keyless vendor asked for a pause, so no request was sent ({', '.join(order)}).")
