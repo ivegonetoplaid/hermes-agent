@@ -28,6 +28,8 @@ BRAVE_FREE = "brave-free"
 DEFAULT_COOLDOWN_SECONDS = 30.0
 _THROTTLE_STATUSES = (429, 503)
 _LOCK_TIMEOUT_SECONDS = 1.0
+_LOCK_TIMEOUT_MESSAGE = "Timed out waiting for the web search cooldown lock"
+_NO_DEADLINE = 0.0
 _MAX_PRINTABLE_TIME = datetime(9999, 12, 31, tzinfo=UTC).timestamp()
 
 _lock_holder = threading.local()
@@ -43,25 +45,17 @@ def _state_path(access: str) -> Path:
 
 
 def _read_deadline(path: Path) -> float:
-    """The stored deadline, or 0.0 when there is none usable."""
+    """The stored deadline, or one long past when there is none usable."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))["retry_at"]
-        deadline = 0.0 if isinstance(value, bool) else float(value)
-        return deadline if math.isfinite(deadline) else 0.0
-    except FileNotFoundError:
-        return 0.0
-    except Exception as exc:
-        logger.debug("Ignoring unreadable web search cooldown %s: %s", path.name, exc)
-        return 0.0
+        deadline = float(json.loads(path.read_bytes())["retry_at"])
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        return _NO_DEADLINE
+    return deadline if math.isfinite(deadline) else _NO_DEADLINE
 
 
 def retry_at(access: str) -> Optional[float]:
     """Epoch time *access* may be called again, or None when it may be called now."""
-    try:
-        deadline = _read_deadline(_state_path(access))
-    except Exception as exc:
-        logger.debug("Web search cooldown lookup failed: %s", exc)
-        return None
+    deadline = _read_deadline(_state_path(access))
     return deadline if deadline > time.time() else None
 
 
@@ -76,26 +70,25 @@ def _wait_seconds(headers: Any) -> float:
     try:
         wait = parse_retry_after_seconds(value)
     except (OverflowError, ValueError):  # an HTTP date with an absurd offset
-        wait = None
+        return DEFAULT_COOLDOWN_SECONDS
     return DEFAULT_COOLDOWN_SECONDS if wait is None else wait
 
 
 def record_throttle(access: str, headers: Any) -> None:
     """Cool *access* for the response's ``Retry-After``; a later stored deadline stands."""
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the CLI auth stack loads only once a provider throttles
     wait = _wait_seconds(headers)
     if wait <= 0:
         return
     deadline = time.time() + wait
+    path = _state_path(access)
     try:
-        from hermes_cli.auth import _file_lock
-        path = _state_path(access)
-        with _file_lock(path.with_suffix(".lock"), _lock_holder, _LOCK_TIMEOUT_SECONDS,
-                        "Timed out waiting for the web search cooldown lock"):
-            if deadline > _read_deadline(path):
-                atomic_write_text(path, json.dumps({"retry_at": deadline}))
-        logger.info("Web search provider %s asked for a pause; not calling it for %.0fs", access, wait)
-    except Exception as exc:
-        logger.debug("Could not store web search cooldown for %s: %s", access, exc)
+        with _file_lock(path.with_suffix(".lock"), _lock_holder, _LOCK_TIMEOUT_SECONDS, _LOCK_TIMEOUT_MESSAGE):
+            atomic_write_text(path, json.dumps({"retry_at": max(deadline, _read_deadline(path))}))
+    except OSError as exc:  # includes the lock's TimeoutError
+        logger.warning("Could not store the web search cooldown for %s: %s", access, exc)
+        return
+    logger.info("Web search provider %s asked for a pause of %.0fs", access, wait)
 
 
 def record_response(access: str, response: Any) -> None:
@@ -115,5 +108,5 @@ def add_retry_time(result: dict[str, Any], accesses: Iterable[str]) -> dict[str,
     deadlines = [d for d in map(retry_at, accesses) if d is not None]
     if deadlines:
         result["retry_at"] = format_retry(min(deadlines))
-        result["error"] = f"{result.get('error', '')} Earliest retry: {result['retry_at']}.".lstrip()
+        result["error"] = f"{result['error']} Earliest retry: {result['retry_at']}."
     return result

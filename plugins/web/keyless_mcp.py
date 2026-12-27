@@ -457,12 +457,12 @@ def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any
             cooling.append(vendor)
             return None
         result = _KEYLESS_SEARCHERS[vendor](query, limit)
-        if not result.get("success"):
+        if not result["success"]:
             failures.append(result)
         return result
 
     def _throttled(result: Optional[dict[str, Any]]) -> bool:
-        return result is None or (not result.get("success") and _is_search_failover_eligible(result.get("error", "")))
+        return result is None or (not result["success"] and _is_search_failover_eligible(result["error"]))
 
     order, vendor, result, exhausted = _walk_ring(name, "search", _call, _throttled)
     if not order:
@@ -476,9 +476,9 @@ def search_with_failover(name: str, query: str, limit: int = 5) -> dict[str, Any
     else:
         result = failures[-1]
         if cooling:  # keep every reason: the passed-over vendors are not the whole story
-            result["error"] = "; ".join(str(f.get("error", "")) for f in failures)
+            result["error"] = "; ".join([*(f["error"] for f in failures), f"asked for a pause: {', '.join(cooling)}."])
         if exhausted:
-            result["error"] = f"{result.get('error', '')} (all keyless vendors unavailable: {', '.join(order)})"
+            result["error"] = f"{result['error']} (all keyless vendors unavailable: {', '.join(order)})"
     if exhausted or cooling:
         backoff.add_retry_time(result, map(backoff.keyless, order))
     return result

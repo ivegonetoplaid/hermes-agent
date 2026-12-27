@@ -46,22 +46,24 @@ def _healthy(vendor):
 class Net:
     def __init__(self):
         self.calls = []
+        self.sent = []
         self.replies = {}
 
     def reply(self, vendor, status, body="busy", **headers):
         self.replies[vendor] = (status, body, {k.replace("_", "-"): v for k, v in headers.items()})
 
-    def _answer(self, url):
+    def _answer(self, url, request):
+        self.sent.append(json.dumps(request, default=str))
         vendor = HOSTS[urlsplit(url).hostname]
         self.calls.append(vendor)
         return self.replies.get(vendor) or (200, _healthy(vendor), {})
 
-    def httpx(self, url, **_):
-        status, body, headers = self._answer(url)
+    def httpx(self, url, **request):
+        status, body, headers = self._answer(url, request)
         return httpx.Response(status, text=body, headers=headers, request=httpx.Request("POST", url))
 
-    def requests(self, url, **_):
-        status, body, headers = self._answer(url)
+    def requests(self, url, **request):
+        status, body, headers = self._answer(url, request)
         response = requests.Response()
         response.status_code, response._content = status, body.encode()
         response.headers.update(headers)
@@ -155,6 +157,11 @@ def test_retry_after_date(net, clock):
     assert backoff.retry_at("brave-free") == pytest.approx(when.timestamp(), abs=20)
 
 
+def test_one_second_is_a_wait(net, clock):
+    backoff.record_throttle("brave-free", {"Retry-After": "1"})
+    assert backoff.retry_at("brave-free") == clock.now + 1
+
+
 @pytest.mark.parametrize("value", ["0", "Wed, 21 Oct 2015 07:28:00 GMT"])
 def test_elapsed_retry_after_adds_no_wait(net, clock, value):
     alone("brave-free")
@@ -162,6 +169,7 @@ def test_elapsed_retry_after_adds_no_wait(net, clock, value):
     assert "retry_at" not in search()
     search()
     assert net.calls == ["brave-free"] * 2
+    assert not (get_hermes_home() / "rate_limits").exists()
 
 
 @pytest.mark.parametrize("waits", [("120", "10"), ("10", "120")])
@@ -239,9 +247,26 @@ def test_ring_order_is_unchanged_without_cooldowns(net, clock):
     configure("exa")
     for vendor in RING[:-1]:
         net.reply(vendor, 402, "pay")
-    assert search()["data"]["served_by"] == "keenable"
+    assert search("the exact query")["data"]["served_by"] == "keenable"
     assert net.calls == list(RING)
+    assert all("the exact query" in sent for sent in net.sent)
     assert not (get_hermes_home() / "rate_limits").exists()
+
+
+def test_ring_starts_at_the_selected_vendor_and_a_bad_query_stops_it(net, clock):
+    configure("firecrawl")
+    net.reply("firecrawl", 402, "pay")
+    net.reply("keenable", 400, "bad query")
+    result = search()
+    assert net.calls == ["firecrawl", "keenable"]
+    assert "bad query" in result["error"] and "unavailable" not in result["error"]
+
+
+def test_exhausted_ring_names_every_vendor(net, clock):
+    configure("exa")
+    for vendor in RING:
+        net.reply(vendor, 402, "pay")
+    assert search()["error"].endswith("reliable service. (all keyless vendors unavailable: exa, parallel, firecrawl, keenable)")
 
 
 def test_every_route_cooling_fails_at_once_with_the_earliest_retry(net, clock):
@@ -253,7 +278,9 @@ def test_every_route_cooling_fails_at_once_with_the_earliest_retry(net, clock):
     assert net.calls == []
     assert not result["success"]
     assert result["retry_at"] == iso(clock.now + 60)
-    assert all(vendor in result["error"] for vendor in RING)
+    assert result["error"] == (
+        "Every allowed keyless vendor asked for a pause, so no request was sent "
+        f"(exa, parallel, firecrawl, keenable). Earliest retry: {iso(clock.now + 60)}.")
 
 
 def test_mixed_failures_keep_every_reason_and_the_earliest_retry(net, clock):
@@ -265,7 +292,9 @@ def test_mixed_failures_keep_every_reason_and_the_earliest_retry(net, clock):
     net.reply("keenable", 400, "keenable dislikes the query")
     result = search()
     assert net.calls == ["parallel", "keenable"]
-    assert "parallel wants money" in result["error"] and "keenable dislikes the query" in result["error"]
+    parallel, keenable, rest = result["error"].split("; ")
+    assert "parallel wants money" in parallel and "keenable dislikes the query" in keenable
+    assert rest == f"asked for a pause: exa, firecrawl. Earliest retry: {iso(clock.now + 60)}."
     assert result["retry_at"] == iso(clock.now + 60)
 
 
@@ -276,7 +305,8 @@ def test_cooling_brave_is_rescued_by_the_ring(net, clock):
     result = search()
     assert net.calls == ["exa"]
     assert result["data"]["rescued_from"] == "brave-free"
-    assert iso(clock.now + 120) in result["data"]["backend_error"]
+    assert result["data"]["backend_error"].endswith(
+        f"The next call after {iso(clock.now + 120)} will use 'brave-free' again.")
 
 
 @pytest.mark.parametrize("off", [{"keyless_rescue": False}, {"keyless_fallback": False}])
@@ -298,6 +328,7 @@ def test_brave_and_the_ring_cooling_name_the_earlier_time(net, clock, brave, exa
     result = search()
     assert net.calls == []
     assert result["retry_at"] == iso(clock.now + 60)
+    assert result["error"].startswith("Brave Search asked for a pause")
     assert result["error"].endswith(f"Earliest retry: {iso(clock.now + 60)}.")
 
 
@@ -336,11 +367,19 @@ def test_corrupt_state_does_not_hold_a_search_and_is_replaced(net, clock, conten
     assert backoff.retry_at("brave-free") == clock.now + 10
 
 
-def test_unwritable_state_leaves_the_failure_and_the_next_search_alone(net, clock):
+def test_a_pause_is_logged(clock, caplog):
+    with caplog.at_level("INFO", logger=backoff.__name__):
+        backoff.record_throttle("brave-free", {"Retry-After": "120"})
+    assert caplog.messages == ["Web search provider brave-free asked for a pause of 120s"]
+
+
+def test_unwritable_state_leaves_the_failure_and_the_next_search_alone(net, clock, caplog):
     alone("brave-free")
     (get_hermes_home() / "rate_limits").write_text("a file, not a directory", encoding="utf-8")
     net.reply("brave-free", 429, Retry_After="120")
     assert "429" in search()["error"]
+    [message] = [r.getMessage() for r in caplog.records if r.name == backoff.__name__]
+    assert message.startswith("Could not store the web search cooldown for brave-free: [Errno")
     net.replies.clear()
     assert search()["success"]
 

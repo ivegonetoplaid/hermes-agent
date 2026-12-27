@@ -9,6 +9,8 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 import logging
 from typing import Any
 
+from agent import web_search_backoff as backoff
+
 logger = logging.getLogger("tools.web_tools")
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
@@ -97,7 +99,6 @@ def _rescue_eligible(provider) -> bool:
 
 def _rescue_search(provider_name: str, original_error: str, query: str, limit: int) -> dict:
     """Rescue a failed search via the ring; annotate the result with the original failure."""
-    from agent import web_search_backoff as backoff
     from plugins.web.keyless_mcp import search_with_failover
     logger.warning(
         "web_search backend '%s' failed (%s); one-shot keyless rescue",
