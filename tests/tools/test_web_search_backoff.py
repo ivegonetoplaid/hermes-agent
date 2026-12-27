@@ -5,6 +5,7 @@ replaced. ``net.calls`` is the list of vendors that received a request.
 """
 
 import json
+import time
 from datetime import datetime, timedelta, UTC
 from email.utils import format_datetime
 from types import SimpleNamespace
@@ -94,6 +95,19 @@ def no_sleep(monkeypatch):
     def _sleep(seconds):
         raise AssertionError(f"slept {seconds}s")
     monkeypatch.setattr("time.sleep", _sleep)
+
+
+@pytest.fixture
+def non_utc_host(monkeypatch):
+    """Put the process zone east of UTC where ``tzset`` exists, so local time cannot pass for UTC."""
+    if not hasattr(time, "tzset"):
+        yield
+        return
+    with monkeypatch.context() as zone:
+        zone.setenv("TZ", "XXX-05:30")
+        time.tzset()
+        yield
+    time.tzset()
 
 
 def configure(backend, *, only=None, **web):
@@ -362,7 +376,7 @@ def test_exhausted_ring_names_every_vendor(net, clock):
     assert search()["error"].endswith("reliable service. (all keyless vendors unavailable: exa, parallel, firecrawl, keenable)")
 
 
-def test_every_route_cooling_fails_at_once_with_the_earliest_retry(net, clock):
+def test_every_route_cooling_fails_at_once_with_the_earliest_retry(net, clock, non_utc_host):
     clock.now = float(int(clock.now))
     configure("exa")
     for vendor, wait in zip(RING, ("120", "90", "60", "150")):
