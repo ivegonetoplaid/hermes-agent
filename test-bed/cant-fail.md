@@ -47,16 +47,16 @@ Approved-by: David 2026-12-19
 
 ## web-search-backoff-throttled-provider-rests
 Patch: web-search-backoff
-Promise: Triggers, Deadline and Shared state in docs/spec/web-search-backoff.md
+Promise: Triggers, Deadline, Shared state and Expired state in docs/spec/web-search-backoff.md
 Harm: a provider that asked for a pause keeps being called, so its throttle lasts longer or becomes a block. Or a cooldown starts, grows or lingers without a real throttle, so healthy searches silently lose their provider.
 Where: agent/web_search_backoff.py, _wait_seconds(); agent/web_search_backoff.py, _read_deadline(); agent/web_search_backoff.py, retry_at(); agent/web_search_backoff.py, _deadlines(); agent/web_search_backoff.py, record_throttle(); agent/web_search_backoff.py, record_response(); plugins/web/keyless_mcp.py, _is_exa_throttle_notice()
-Check: tests/tools/test_web_search_backoff.py (429 and 503 per provider, Retry-After forms, later deadline wins, Exa's 200 notice, failures that must not cool, corrupt or unwritable state) and tests/tools/test_web_backoff_coordination.py (separate processes on one home share the cooldown, another home does not, concurrent deadlines keep the later one, nothing secret is stored). mutmut.
+Check: tests/tools/test_web_search_backoff.py (429 and 503 per provider, Retry-After forms, later deadline wins, Exa's 200 notice, failures that must not cool, corrupt or unwritable state) and tests/tools/test_web_backoff_coordination.py (separate processes on one home share the cooldown, another home does not, concurrent deadlines keep the later one, a throttle clears only its own expired records, nothing secret is stored). mutmut.
 Approved-by: pending
 
 ## web-search-backoff-fallback-or-clear-failure
 Patch: web-search-backoff
-Promise: While cooling, Nothing available and Healthy path in docs/spec/web-search-backoff.md
+Promise: While cooling, Nothing available, Healthy path and Failover diagnostic in docs/spec/web-search-backoff.md
 Harm: a cooling provider makes a search wait, skips an allowed fallback, uses a disabled or paid-pinned one, or fails without saying when to retry.
 Where: plugins/web/keyless_mcp.py, search_with_failover(); tools/web_tools_rescue.py, _rescue_search(); agent/web_search_backoff.py, add_retry_time(); agent/web_search_backoff.py, format_retry()
-Check: tests/tools/test_web_search_backoff.py (no sleep in any search, ring order, every route cooling, mixed failures, Brave with the rescue on and off) and tests/tools/test_web_keyless_rescue.py (the rescue's own annotations). mutmut.
+Check: tests/tools/test_web_search_backoff.py (no sleep in any search, ring order, every route cooling, mixed failures, Brave with the rescue on and off) and tests/tools/test_web_keyless_rescue.py (the rescue's own annotations, the failover line names search or extraction). mutmut.
 Approved-by: pending

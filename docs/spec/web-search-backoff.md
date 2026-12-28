@@ -25,11 +25,15 @@ A status reported for a target page is not a provider throttle. Error text that 
 
 **Shared state.** One cooldown per provider and access class (Brave free key; keyless for each ring vendor), per Hermes home, visible to all its processes. Concurrent updates keep the latest deadline. The state holds no query, API key, key hash or response body. Unreadable or unwritable state never fails or delays a search.
 
+**Expired state.** Old records must not pile up and slow healthy lookups. The next throttle with a positive wait from the same provider and access class removes that pair's readable records whose deadline has passed or is exactly now, where the state folder permits it. Live and unreadable records are kept. A record that cannot be removed never fails or delays a search.
+
 **While cooling.** Send no request to that provider and do not sleep. Go at once to the fallback that existing configuration already allows: the next ring vendor, or the keyless rescue for Brave. Pins, paid-tier exclusions and disabled fallback or rescue still apply. A cached result may still be served.
 
 **Nothing available.** If every allowed route is cooling, fail immediately and report the earliest retry time among them. If some routes are cooling and the rest fail for other reasons, keep those errors and also report the earliest retry time.
 
 **Healthy path.** No added delay, pacing or change to provider order. A cooldown expires by itself.
+
+**Failover diagnostic.** The existing keyless failover diagnostic still says which operation is failing over, search or extraction. Its wording and case are not fixed. This adds no log.
 
 No retry loop is added. The research method's single retry per investigation is separate and unchanged.
 
@@ -52,5 +56,7 @@ All checks use synthetic responses, a temporary Hermes home and a controlled clo
 | 11 | All allowed routes cooling, with different deadlines | No calls; immediate failure naming the earliest retry time |
 | 12 | Brave cooling, rescue enabled, then disabled | Enabled: ring serves. Disabled: failure with Brave's retry time, no ring call |
 | 13 | Inspect stored state after using marker queries and keys; then corrupt it | No marker, key or hash stored; search still proceeds |
+| 14 | For one provider and access class, store a past, an exactly-now, a live and an unreadable record, plus a past record of another provider. Return a throttle with a positive wait. Repeat where removal is refused | The past and exactly-now records are gone; the live, unreadable and other provider's records remain; the new cooldown applies. Where removal is refused, the search result and fallback are the same as with removal allowed, with no sleep |
+| 15 | Capture diagnostics for a keyless search that fails over, and for a keyless extraction that fails over | The failover line for each identifies its operation, search or extraction, matched without depending on exact text or case; no log line is added |
 
 Checks 6 to 9 prove local coordination only. They do not show that any live provider is healthy or how it throttles.
