@@ -1,8 +1,9 @@
 """A web search provider's "slow down" reply is honoured by every process sharing a Hermes home.
 
-Each search runs ``web_search_tool`` in its own interpreter. Only the socket destination is changed:
-every HTTP request the worker sends, whatever its host, lands on a stub on 127.0.0.1. "Calls" are the
-requests that stub received. Exa is the only keyless vendor left enabled, so the fallback is fixed.
+Each search runs ``web_search_tool`` in its own interpreter, or in this one through ``search_here``
+where the clock or a file removal must be controlled. Only the socket destination is changed: every
+HTTP request, whatever its host, lands on a stub on 127.0.0.1. "Calls" are the requests that stub
+received. Exa is the only keyless vendor left enabled, so the fallback is fixed.
 """
 
 import hashlib
@@ -13,16 +14,21 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
+import requests
 
 from agent import web_search_backoff as backoff
 from hermes_constants import get_hermes_home
 from tests.waiting import wait_until
+from tools.web_tools import web_search_tool
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BRAVE, EXA = "api.search.brave.com", "mcp.exa.ai"
@@ -88,7 +94,8 @@ while line := sys.stdin.readline():
 
 
 class Stub(ThreadingHTTPServer):
-    """Healthy unless ``throttle`` names the Brave query; ``hold`` keeps a reply back until it is set."""
+    """Healthy unless ``throttle`` names the Brave query; ``hold`` keeps a reply back until it is set.
+    ``in_flight`` runs once Brave has the query and before it replies."""
 
     daemon_threads = True
 
@@ -97,6 +104,7 @@ class Stub(ThreadingHTTPServer):
         self.calls: list[tuple[str, str]] = []
         self.throttle: dict[str, str] = {}
         self.hold: dict[str, threading.Event] = {}
+        self.in_flight: dict[str, Callable[[], None]] = {}
 
     def queries(self, host):
         return [query for called, query in list(self.calls) if called == host]
@@ -119,6 +127,8 @@ class _Handler(BaseHTTPRequestHandler):
         host = self.headers.get("X-Stub-Host", "")
         self.server.calls.append((host, query))
         if host == BRAVE:
+            if query in self.server.in_flight:
+                self.server.in_flight[query]()
             if query in self.server.hold:
                 self.server.hold[query].wait(WORKER_TIMEOUT)
             if query in self.server.throttle:
@@ -371,6 +381,62 @@ def test_a_read_only_state_folder_is_reported_and_does_not_fail_the_caller(caplo
         folder.chmod(0o700)
     [message] = [r.getMessage() for r in caplog.records if r.name == backoff.__name__]
     assert message.startswith("Could not store the web search cooldown for brave-free: [Errno 13]")
+
+
+@pytest.fixture
+def search_here(stub, monkeypatch):
+    """Search in this process against the stub, with the same outcome shape as a worker."""
+    def to_stub(real):
+        return lambda url, **kwargs: real(f"http://127.0.0.1:{stub.server_port}/", **{
+            **kwargs, "headers": {**kwargs["headers"], "X-Stub-Host": urlsplit(url).hostname}})
+    with httpx.Client(trust_env=False) as client, requests.Session() as session:
+        session.trust_env = False  # like the client: no proxy or .netrc of the machine running the test
+        monkeypatch.setattr(httpx, "get", to_stub(client.get))
+        monkeypatch.setattr(requests, "post", to_stub(session.post))
+        monkeypatch.setenv("BRAVE_SEARCH_API_KEY", KEY)
+        sleeps = []
+        monkeypatch.setattr(time, "sleep", sleeps.append)
+        yield lambda query: {"result": json.loads(web_search_tool(query, 5)), "sleeps": sleeps}
+
+
+@pytest.mark.parametrize("removable", [True, False], ids=["removal-allowed", "removal-refused"])
+def test_a_throttle_clears_only_its_own_expired_cooldowns(stub, search_here, monkeypatch, removable):
+    configure(get_hermes_home())
+    clock = SimpleNamespace(now=float(int(time.time())))
+    monkeypatch.setattr(backoff, "time", SimpleNamespace(time=lambda: clock.now))
+    records = {}
+
+    # A live record would stop the search, so other searches store theirs while this one is in flight.
+    def store_records():
+        for name, access, wait in (
+                ("past", backoff.BRAVE_FREE, "10"), ("exactly now", backoff.BRAVE_FREE, "20"),
+                ("live", backoff.BRAVE_FREE, "60"), ("unreadable", backoff.BRAVE_FREE, "60"),
+                ("other provider's past", backoff.keyless("exa"), "10")):
+            backoff.record_throttle(access, {"Retry-After": wait})
+            [records[name]] = set((get_hermes_home() / "rate_limits").iterdir()) - set(records.values())
+        records["unreadable"].write_bytes(b"\x00 not state \xff")
+        clock.now += 20
+    stub.in_flight["first"] = store_records
+
+    def refuse(path, **_):
+        raise PermissionError(13, "removal refused", str(path))
+    if not removable:
+        monkeypatch.setattr(os, "unlink", refuse)
+        monkeypatch.setattr(os, "remove", refuse)
+    stub.throttle["first"] = "120"
+    outcome = search_here("first")
+
+    assert {name for name, path in records.items() if not path.exists()} == (
+        {"past", "exactly now"} if removable else set())
+    # The same expectations for both cases: a refused removal changes nothing the caller sees.
+    assert stub.calls == [(BRAVE, "first"), (EXA, "first")]
+    assert urls(outcome) == ["https://exa.example/"]
+    assert backoff.format_retry(clock.now + 120) in outcome["result"]["data"]["backend_error"]
+    assert outcome["sleeps"] == []
+
+    clock.now += 119  # past the live record, so only the new cooldown can hold Brave back
+    assert urls(search_here("second")) == ["https://exa.example/"]
+    assert stub.queries(BRAVE) == ["first"]
 
 
 def test_healthy_provider_is_unaffected_while_another_cools(stub, start, home, tmp_path):
