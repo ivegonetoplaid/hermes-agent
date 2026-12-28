@@ -1,0 +1,3 @@
+## web-search-backoff-fallback-or-clear-failure: plugins.web.keyless_mcp.x_search_with_failover__mutmut_40: order, vendor, result, exhausted = _walk_ring(name, "search", _call, _throttled) => order, vendor, result, exhausted = _walk_ring(name, "SEARCH", _call, _throttled)
+Observed: Both emit one INFO failover line that names search, the vendor that failed and the next one; only the case of the word differs (search, SEARCH). The label is used nowhere else, and TestFailoverDiagnostic passes on both.
+Control: Dropping the line, dropping the label, or labelling the search extract, None or XXsearchXX failed test_failover_line_names_its_operation[search].

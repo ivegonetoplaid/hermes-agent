@@ -148,3 +148,10 @@ Approved-by: David 2026-12-19
 Why: the mutant replaces only the no-row branch, `candidate === id`. That branch can only pick `id` itself out of the set. The next line, `new Set([...held, id])`, adds `id` anyway, so `aliases` comes out the same. StrykerJS confirms the `target ?` branch is killed by the new test for a row passed from an unloaded slice.
 Daedalus: checked the why against the code; recommend skip.
 Approved-by: David 2026-12-19
+
+## web-search-backoff-fallback-or-clear-failure: plugins.web.keyless_mcp.x_search_with_failover__mutmut_40: order, vendor, result, exhausted = _walk_ring(name, "search", _call, _throttled) => order, vendor, result, exhausted = _walk_ring(name, "SEARCH", _call, _throttled)
+Why: Only the case of the operation name in one diagnostic line changes.
+Builder: sound27webbuild
+Reviewer: sound27casereview dismiss
+Daedalus: dismiss
+Evidence: search-uppercase-label.txt sha256:d6ade8dbc6bfa088cd929ff972f32b9de43fece520b1d1030acc6fd66a06388c
