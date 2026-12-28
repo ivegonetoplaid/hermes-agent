@@ -11,9 +11,12 @@ Covers:
 - extract dispatcher: whole-batch failure rescues; partial failure passes
   through untouched
 - rescue failure: original backend error survives, rescue note appended
+- ring failover: the diagnostic says whether search or extraction moved on
 """
 
 import json
+import logging
+import re
 from unittest.mock import patch
 
 import pytest
@@ -287,3 +290,34 @@ class TestExtractRescue:
                 monkeypatch, _KeyedBoomProvider(), ["https://a", "https://b"]
             )
         assert all("HTTP 500" in r.get("error", "") for r in results)
+
+
+class TestFailoverDiagnostic:
+    @pytest.mark.parametrize("operation", ["search", "extract"])
+    def test_failover_line_names_its_operation(self, monkeypatch, caplog, operation):
+        asked = []
+
+        def _vendor(name):
+            def _call(target, *_):
+                asked.append(name)
+                throttled = len(asked) == 1  # whichever vendor the ring starts with
+                if operation == "search":
+                    return {"success": False, "error": "HTTP 429"} if throttled else _ring_ok(name)
+                return [{"url": u, "content": "", "error": "HTTP 429" if throttled else ""} for u in target]
+
+            return _call
+
+        for name in keyless_mcp._KEYLESS_RING:
+            monkeypatch.setattr(keyless_mcp, f"{name}_{operation}_keyless", _vendor(name))
+
+        with caplog.at_level(logging.INFO):
+            if operation == "search":
+                keyless_mcp.search_with_failover("exa", "q")
+            else:
+                keyless_mcp.extract_with_failover("exa", ["https://a.example"])
+
+        failed, successor = asked
+        lines = [m.lower() for m in caplog.messages if failed in m.lower() and successor in m.lower()]
+        assert len(lines) == 1, caplog.messages
+        named = re.findall(r"\b(search|extract)(?:ion|ing)?\b", lines[0])
+        assert set(named) == {operation}, lines[0]
