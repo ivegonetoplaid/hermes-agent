@@ -77,10 +77,20 @@ class _ChatCommentary:
         self._after_commentary = False
 
     def interim(self, text: str) -> str:
-        """Content for ``text``: only the unsent rest when its beginning already streamed."""
-        sent, self.segment, self.last = self.segment.strip(), "", text.strip()
-        if sent and self.last.startswith(sent):
-            out = self.last[len(sent):]
+        """Content for ``text``: only the unsent rest when its beginning already streamed.
+
+        Compared without whitespace: Anthropic text blocks stream back to back, but the assembled
+        message joins them with a newline. A retry streams the whole text after a cut-off attempt,
+        so ``text`` can also be the end of the segment."""
+        segment, self.segment, self.last = self.segment, "", text.strip()
+        sent, full = "".join(segment.split()), "".join(self.last.split())
+        if sent.endswith(full):
+            return ""
+        if sent and full.startswith(sent):
+            rest = re.sub(rf"(?:\s*\S){{{len(sent)}}}", "", self.last, count=1)
+            # Whitespace the segment ended with is already on the wire.
+            gap, trailing = len(rest) - len(rest.lstrip()), len(segment) - len(segment.rstrip())
+            out = rest[min(gap, trailing):]
         else:
             out = ("\n\n" if self._open else "") + self.last
         self._open = self._after_commentary = True
@@ -1285,7 +1295,7 @@ class OpenAICompatRoutesMixin:
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
                 # A reused prior-turn line may be the commentary the client already has.
-                if fallback_text and fallback_text.strip() != commentary.last:
+                if fallback_text and not (commentary.last and fallback_text.strip() == commentary.last):
                     await response.write(_sse_frame(_chunk({"content": commentary.answer(fallback_text)})))
             elif not presentation_muted:
                 # Chat chunks can only append: a non-append rewrite follows the streamed text (as in the CLI).

@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from agent.agent_init import _STREAM_STATE
+from agent.transports.anthropic import AnthropicTransport
 from run_agent import AIAgent
 from tests.gateway.test_api_canonical_projection import _turn_runner
 from tests.gateway.test_api_server import _create_app, _make_adapter
@@ -125,6 +126,64 @@ async def test_text_that_already_streamed_is_not_repeated(streamed):
     frames, _ = await _post(turn, OPT_IN)
     assert _content(frames) == "Let me look.\n\nDone."
     assert [kind for kind, _ in frames][-3:] == ["tool", "tool", "content"]
+
+
+def _anthropic_message(*blocks):
+    """The assistant message the real transport assembles from ``(type, text)`` content blocks."""
+    parts = [SimpleNamespace(type=kind, **{kind: text}) for kind, text in blocks]
+    content = AnthropicTransport().normalize_response(SimpleNamespace(content=parts, stop_reason="tool_use")).content
+    return {"role": "assistant", "content": content, "tool_calls": [CALL]}
+
+
+TWO_BLOCKS = [("text", "I'll look."), ("text", "Reading  now.\n- a")]
+THINKING_BETWEEN = [("thinking", "SECRET 1"), TWO_BLOCKS[0], ("thinking", "SECRET 2"), TWO_BLOCKS[1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dropped", [None, "I'll look.", "I'll look.Read"], ids=["clean", "retry", "retry-mid-block"])
+@pytest.mark.parametrize("blocks", [TWO_BLOCKS, THINKING_BETWEEN], ids=["adjacent", "thinking-between"])
+async def test_several_streamed_text_blocks_are_not_repeated(blocks, dropped):
+    """Blocks stream back to back, but the assembled message puts a newline between them. A dropped
+    attempt leaves its text on the wire ahead of the full retry."""
+    def turn(agent):
+        if dropped:
+            agent._fire_stream_delta(dropped)
+            agent._current_streamed_assistant_text = ""  # the retry starts a new response
+        for kind, text in blocks:
+            (agent._fire_stream_delta if kind == "text" else agent.reasoning_callback)(text)
+        agent._emit_interim_assistant_message(_anthropic_message(*blocks))
+        agent.tool()
+        agent._fire_stream_delta("Done.")
+        return {"final_response": "Done."}
+    opted_in, _ = await _post(turn, OPT_IN)
+    default, _ = await _post(turn)
+    assert opted_in == default
+    assert _content(default) == (dropped or "") + "I'll look.Reading  now.\n- aDone."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("streamed", "expected"), [
+    ("I'll look.", "I'll look.\nReading  now.\n- a"),
+    ("I'll look.Read", "I'll look.Reading  now.\n- a"),
+    ("I'll look.Reading ", "I'll look.Reading  now.\n- a"),
+    ("Something else.", "Something else.\n\nI'll look.\nReading  now.\n- a"),
+], ids=["first-block", "mid-second-block", "ends-in-space", "unrelated"])
+async def test_a_partly_streamed_message_gets_only_its_unsent_rest(streamed, expected):
+    def turn(agent):
+        agent._fire_stream_delta(streamed)
+        agent._emit_interim_assistant_message(_anthropic_message(*TWO_BLOCKS))
+        agent.tool()
+        agent._fire_stream_delta("Done.")
+        return {"final_response": "Done."}
+    frames, _ = await _post(turn, OPT_IN)
+    assert _content(frames) == expected + "\n\nDone."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [{}, OPT_IN], ids=["default", "opted-in"])
+async def test_a_whitespace_only_final_is_sent_as_before(headers):
+    frames, _ = await _post(lambda _agent: {"final_response": " \n"}, headers)
+    assert _content(frames) == " \n"
 
 
 @pytest.mark.asyncio
