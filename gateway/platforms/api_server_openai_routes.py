@@ -63,6 +63,41 @@ async def _iter_stream_items(stream_q, agent_task, response):
         last_activity = time.monotonic()
 
 
+# Queue tags the chat stream forwards as they are, under these SSE event names.
+_CHAT_NAMED_EVENTS = {"__status__": "hermes.status", "__approval__": "approval.request"}
+
+
+class _ChatCommentary:
+    """Places opt-in commentary in a chat stream, where text can only be appended to one message."""
+
+    def __init__(self) -> None:
+        self.segment = ""  # answer text streamed since the last tool event or commentary
+        self.last = ""  # latest commentary, stripped
+        self._open = False  # content went out and did not end in a newline
+        self._after_commentary = False
+
+    def interim(self, text: str) -> str:
+        """Content for ``text``: only the unsent rest when its beginning already streamed."""
+        sent, self.segment, self.last = self.segment.strip(), "", text.strip()
+        if sent and self.last.startswith(sent):
+            out = self.last[len(sent):]
+        else:
+            out = ("\n\n" if self._open else "") + self.last
+        self._open = self._after_commentary = True
+        return out
+
+    def answer(self, delta: Any) -> Any:
+        """``delta`` unchanged, except for a paragraph break when it directly follows commentary."""
+        if not isinstance(delta, str) or not delta:
+            return delta
+        self.segment += delta
+        if self._after_commentary and not delta.startswith("\n"):
+            delta = "\n\n" + delta
+        self._after_commentary = False
+        self._open = not delta.endswith("\n")
+        return delta
+
+
 def _result_flags(result: Any) -> tuple:
     """``(completed, partial, failed, error)`` from an agent result dict (defaults if not a dict)."""
     if not isinstance(result, dict):
@@ -1001,6 +1036,16 @@ class OpenAICompatRoutesMixin:
                 _stream_q.put_threadsafe(("__tool_progress__", {
                     "tool": function_name, "toolCallId": tool_call_id, "status": "completed"}))
 
+            def _on_commentary(text, *, already_streamed: bool = False):
+                # Already-streamed text went out as content deltas; same guard as /v1/responses.
+                if not already_streamed and isinstance(text, str) and text.strip():
+                    _stream_q.put_threadsafe(("__commentary__", text))
+
+            # Opt-in: without the header no callback is installed, so the agent and wire are unchanged.
+            commentary_kwargs = (
+                {"interim_assistant_callback": _on_commentary}
+                if _coerce_request_bool(request.headers.get("X-Hermes-Stream-Commentary")) else {})
+
             # tool_progress_callback deliberately NOT wired: it would duplicate the structured
             # start/complete callbacks (which carry the tool_call id).
             # The completion id doubles as the run id; on_done drops the approval mapping once the
@@ -1010,7 +1055,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
                 tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
-                approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
+                approval_session_key=completion_id, stop_on_cancel=True, **commentary_kwargs, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
             # so a rotation mid-turn (after these headers are prepared) never changes what the
@@ -1184,6 +1229,7 @@ class OpenAICompatRoutesMixin:
                     "model": model,
                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
         content_sent = False
+        commentary = _ChatCommentary()
         try:
             await response.write(_sse_frame(_chunk({"role": "assistant"})))
             async for delta in _iter_stream_items(stream_q, agent_task, response):
@@ -1191,6 +1237,7 @@ class OpenAICompatRoutesMixin:
                     break
                 if isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__tool_progress__":
                     # Custom event: tool lifecycle for frontends without markers in history.
+                    commentary.segment = ""
                     if not self._tool_progress_events:
                         continue  # opted out for strict OpenAI clients (#12020)
                     await response.write(_sse_frame(delta[1], event="hermes.tool.progress"))
@@ -1198,14 +1245,15 @@ class OpenAICompatRoutesMixin:
                     # DeepSeek-style ``delta.reasoning_content`` (#99552), the field Open WebUI,
                     # opencode and the Vercel AI SDK render as a thinking block.
                     await response.write(_sse_frame(_chunk({"reasoning_content": delta[1]})))
-                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__status__":
-                    await response.write(_sse_frame(delta[1], event="hermes.status"))
-                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__approval__":
-                    await response.write(_sse_frame(delta[1], event="approval.request"))
+                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] in _CHAT_NAMED_EVENTS:
+                    await response.write(_sse_frame(delta[1], event=_CHAT_NAMED_EVENTS[delta[0]]))
+                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__commentary__":
+                    # Not ``content_sent``: a final answer that never streamed still needs the fallback below.
+                    if text := commentary.interim(delta[1]):
+                        await response.write(_sse_frame(_chunk({"content": text})))
                 else:
-                    if delta:
-                        content_sent = True
-                    await response.write(_sse_frame(_chunk({"content": delta})))
+                    content_sent |= bool(delta)
+                    await response.write(_sse_frame(_chunk({"content": commentary.answer(delta)})))
             # The agent can fail after the queue drains (task raises / result flagged failed or
             # partial): surface a non-"stop" finish_reason like the non-streaming path.
             usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
@@ -1236,8 +1284,9 @@ class OpenAICompatRoutesMixin:
             # _ResponsesStream.collect_result for /v1/responses.
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
-                if fallback_text:
-                    await response.write(_sse_frame(_chunk({"content": fallback_text})))
+                # A reused prior-turn line may be the commentary the client already has.
+                if fallback_text and fallback_text.strip() != commentary.last:
+                    await response.write(_sse_frame(_chunk({"content": commentary.answer(fallback_text)})))
             elif not presentation_muted:
                 # Chat chunks can only append: a non-append rewrite follows the streamed text (as in the CLI).
                 tail, appended = _post_stream_transform(result)
