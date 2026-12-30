@@ -19,6 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.redact import redact_sensitive_text
 from session_rules.api_payloads import history_without_audio
 
 try:
@@ -81,8 +82,9 @@ class _ChatCommentary:
 
         Compared without whitespace: Anthropic text blocks stream back to back, but the assembled
         message joins them with a newline. A retry streams the whole text after a cut-off attempt,
-        so ``text`` can also be the end of the segment."""
-        segment, self.segment, self.last = self.segment, "", text.strip()
+        so ``text`` can also be the end of the segment. Compared redacted: deltas stream before the
+        assembled message is redacted."""
+        segment, self.segment, self.last = redact_sensitive_text(self.segment), "", text.strip()
         sent, full = "".join(segment.split()), "".join(self.last.split())
         if sent.endswith(full):
             return ""

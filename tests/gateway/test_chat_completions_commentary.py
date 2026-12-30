@@ -1,5 +1,6 @@
 """``X-Hermes-Stream-Commentary`` on streaming /v1/chat/completions: text a model writes before a
-tool call reaches the client once, as content, ahead of the tool's progress event."""
+tool call reaches the client once, as content, ahead of the tool's progress event. The ``vc-server-*``
+IDs name rows of ``docs/spec/voice-commentary.md``."""
 import asyncio
 import json
 import threading
@@ -99,6 +100,7 @@ def _codex_turn(agent):
 
 @pytest.mark.asyncio
 async def test_codex_commentary_arrives_once_before_the_tool():
+    """vc-server-before-tool"""
     frames, _ = await _post(_codex_turn, OPT_IN)
     assert frames == [("content", "I'll check the file."), ("tool", "running"), ("tool", "completed"),
                       ("content", "\n\nIt is fine.")]
@@ -107,6 +109,7 @@ async def test_codex_commentary_arrives_once_before_the_tool():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("headers", [{}, {"X-Hermes-Stream-Commentary": "false"}, {"X-Hermes-Stream-Commentary": "x"}])
 async def test_without_the_opt_in_nothing_changes(headers):
+    """vc-server-opt-in"""
     frames, callbacks = await _post(_codex_turn, headers)
     assert "interim_assistant_callback" not in callbacks or callbacks["interim_assistant_callback"] is None
     assert frames == [("tool", "running"), ("tool", "completed"), ("content", "It is fine.")]
@@ -115,7 +118,7 @@ async def test_without_the_opt_in_nothing_changes(headers):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streamed", ["Let me look.", "Let me"], ids=["whole", "beginning"])
 async def test_text_that_already_streamed_is_not_repeated(streamed):
-    """Anthropic streams the text block itself; a cut-off stream is completed, not restarted."""
+    """vc-server-before-tool: Anthropic streams the text block itself; a cut-off stream is completed, not restarted."""
     def turn(agent):
         agent._fire_stream_delta(streamed)
         agent._emit_interim_assistant_message(
@@ -188,6 +191,7 @@ async def test_a_whitespace_only_final_is_sent_as_before(headers):
 
 @pytest.mark.asyncio
 async def test_reasoning_and_analysis_never_become_content():
+    """vc-server-public-only"""
     def turn(agent):
         agent.reasoning_callback("SECRET live")
         agent._emit_interim_assistant_message(
@@ -207,6 +211,7 @@ async def test_reasoning_and_analysis_never_become_content():
     ("Checking.", "Checking."),  # the turn reused the line as its answer: already on the wire
 ])
 async def test_an_unstreamed_final_answer_is_still_delivered(final, expected):
+    """vc-server-final"""
     def turn(agent):
         agent._fire_streamed_codex_commentary("Checking.")
         agent.tool()
@@ -269,3 +274,17 @@ async def test_a_continued_session_under_the_authority_streams_commentary(api, o
     assert resp.status == 200, text
     assert resp.headers["X-Hermes-Session-Id"] == "commentary-session"
     assert _content(_frames(text)) == ("Checking.\n\nAnswer." if opted_in else "Answer.")
+
+
+@pytest.mark.asyncio
+async def test_a_browser_may_send_the_header():
+    """vc-server-browser"""
+    origin = "http://localhost:3000"
+    async with TestClient(TestServer(_create_app(_make_adapter(cors_origins=[origin])))) as cli:
+        resp = await cli.options("/v1/chat/completions", headers={
+            "Origin": origin, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "X-Hermes-Stream-Commentary"})
+    assert resp.status == 200
+    assert resp.headers["Access-Control-Allow-Origin"] == origin
+    allowed = {name.strip().lower() for name in resp.headers["Access-Control-Allow-Headers"].split(",")}
+    assert "x-hermes-stream-commentary" in allowed
