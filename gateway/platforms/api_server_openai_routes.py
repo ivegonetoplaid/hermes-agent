@@ -16,9 +16,11 @@ import re
 import time
 import uuid
 from contextlib import suppress
+from itertools import islice
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.redact_phone_policy import redact_assistant_reply
 from session_rules.api_payloads import history_without_audio
 
 try:
@@ -61,6 +63,86 @@ async def _iter_stream_items(stream_q, agent_task, response):
             return
         yield item
         last_activity = time.monotonic()
+
+
+# Queue tags the chat stream forwards as they are, under these SSE event names.
+_CHAT_NAMED_EVENTS = {"__status__": "hermes.status", "__approval__": "approval.request"}
+
+
+# Where the visible start of a redacted line ends: the masks ``agent.redact`` writes.
+_MASK_RE = re.compile(r"\*{3}|\.{3}|«redacted|\[REDACTED")
+_MAX_BREAK_TRIES = 8  # per line; repetitive text must not stall the event loop
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def _streamed_readings(streamed: str, message: str) -> list[str]:
+    """``streamed`` redacted without whitespace: as it is, then with the line breaks of ``message``.
+
+    Text blocks stream back to back, so a secret or phone number at the edge of one is glued to the
+    next and masks differently, or not at all, than in the stored ``message``. A break goes where the
+    text before it redacts to the stored line. Only for comparing: never sent."""
+    readings = [streamed]
+    lines = [line for line in message.splitlines() if line.strip()]
+    heads = [r"\s*".join(map(re.escape, _MASK_RE.split(line, maxsplit=1)[0].split())) for line in lines]
+    if all(heads):
+        starts = [m.start() for m in re.finditer(heads[0], streamed)]
+        for start in starts[-_MAX_BREAK_TRIES:]:  # the last ones: a retry streams after a cut-off attempt
+            pieces, rest = [streamed[:start]], streamed[start:]
+            for line, head in zip(lines, heads[1:]):
+                cut = next((m.start() for m in islice(re.finditer(head, rest), _MAX_BREAK_TRIES)
+                            if _squash(redact_assistant_reply(rest[:m.start()])) == _squash(line)), None)
+                if cut is None:
+                    break
+                pieces.append(rest[:cut])
+                rest = rest[cut:]
+            readings.append("\n".join([*pieces, rest]))
+    return [_squash(redact_assistant_reply(reading)) for reading in readings]
+
+
+class _ChatCommentary:
+    """Places opt-in commentary in a chat stream, where text can only be appended to one message."""
+
+    def __init__(self) -> None:
+        self.segment = ""  # answer text streamed since the last tool event or commentary
+        self.last = ""  # latest commentary, stripped
+        self._open = False  # content went out and did not end in a newline
+        self._after_commentary = False
+
+    def interim(self, text: str) -> str:
+        """Content for ``text``: only the unsent rest when its beginning already streamed.
+
+        Compared without whitespace: Anthropic text blocks stream back to back, but the assembled
+        message joins them with a newline. A retry streams the whole text after a cut-off attempt,
+        so ``text`` can also be the end of the segment. Compared redacted: deltas stream before the
+        assembled message is redacted."""
+        segment, self.segment, self.last = self.segment, "", text.strip()
+        full = _squash(self.last)
+        readings = _streamed_readings(segment, self.last)
+        if any(reading.endswith(full) for reading in readings):
+            return ""
+        if sent := max((reading for reading in readings if full.startswith(reading)), key=len, default=""):
+            rest = re.sub(rf"(?:\s*\S){{{len(sent)}}}", "", self.last, count=1)
+            # Whitespace the segment ended with is already on the wire.
+            gap, trailing = len(rest) - len(rest.lstrip()), len(segment) - len(segment.rstrip())
+            out = rest[min(gap, trailing):]
+        else:
+            out = ("\n\n" if self._open else "") + self.last
+        self._open = self._after_commentary = True
+        return out
+
+    def answer(self, delta: Any) -> Any:
+        """``delta`` unchanged, except for a paragraph break when it directly follows commentary."""
+        if not isinstance(delta, str) or not delta:
+            return delta
+        self.segment += delta
+        if self._after_commentary and not delta.startswith("\n"):
+            delta = "\n\n" + delta
+        self._after_commentary = False
+        self._open = not delta.endswith("\n")
+        return delta
 
 
 def _result_flags(result: Any) -> tuple:
@@ -1001,6 +1083,16 @@ class OpenAICompatRoutesMixin:
                 _stream_q.put_threadsafe(("__tool_progress__", {
                     "tool": function_name, "toolCallId": tool_call_id, "status": "completed"}))
 
+            def _on_commentary(text, *, already_streamed: bool = False):
+                # Already-streamed text went out as content deltas; same guard as /v1/responses.
+                if not already_streamed and isinstance(text, str) and text.strip():
+                    _stream_q.put_threadsafe(("__commentary__", text))
+
+            # Opt-in: without the header no callback is installed, so the agent and wire are unchanged.
+            commentary_kwargs = (
+                {"interim_assistant_callback": _on_commentary}
+                if _coerce_request_bool(request.headers.get("X-Hermes-Stream-Commentary")) else {})
+
             # tool_progress_callback deliberately NOT wired: it would duplicate the structured
             # start/complete callbacks (which carry the tool_call id).
             # The completion id doubles as the run id; on_done drops the approval mapping once the
@@ -1010,7 +1102,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
                 tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
-                approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
+                approval_session_key=completion_id, stop_on_cancel=True, **commentary_kwargs, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
             # so a rotation mid-turn (after these headers are prepared) never changes what the
@@ -1184,6 +1276,7 @@ class OpenAICompatRoutesMixin:
                     "model": model,
                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
         content_sent = False
+        commentary = _ChatCommentary()
         try:
             await response.write(_sse_frame(_chunk({"role": "assistant"})))
             async for delta in _iter_stream_items(stream_q, agent_task, response):
@@ -1191,6 +1284,7 @@ class OpenAICompatRoutesMixin:
                     break
                 if isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__tool_progress__":
                     # Custom event: tool lifecycle for frontends without markers in history.
+                    commentary.segment = ""
                     if not self._tool_progress_events:
                         continue  # opted out for strict OpenAI clients (#12020)
                     await response.write(_sse_frame(delta[1], event="hermes.tool.progress"))
@@ -1198,14 +1292,15 @@ class OpenAICompatRoutesMixin:
                     # DeepSeek-style ``delta.reasoning_content`` (#99552), the field Open WebUI,
                     # opencode and the Vercel AI SDK render as a thinking block.
                     await response.write(_sse_frame(_chunk({"reasoning_content": delta[1]})))
-                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__status__":
-                    await response.write(_sse_frame(delta[1], event="hermes.status"))
-                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__approval__":
-                    await response.write(_sse_frame(delta[1], event="approval.request"))
+                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] in _CHAT_NAMED_EVENTS:
+                    await response.write(_sse_frame(delta[1], event=_CHAT_NAMED_EVENTS[delta[0]]))
+                elif isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__commentary__":
+                    # Not ``content_sent``: a final answer that never streamed still needs the fallback below.
+                    if text := commentary.interim(delta[1]):
+                        await response.write(_sse_frame(_chunk({"content": text})))
                 else:
-                    if delta:
-                        content_sent = True
-                    await response.write(_sse_frame(_chunk({"content": delta})))
+                    content_sent |= bool(delta)
+                    await response.write(_sse_frame(_chunk({"content": commentary.answer(delta)})))
             # The agent can fail after the queue drains (task raises / result flagged failed or
             # partial): surface a non-"stop" finish_reason like the non-streaming path.
             usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
@@ -1236,8 +1331,9 @@ class OpenAICompatRoutesMixin:
             # _ResponsesStream.collect_result for /v1/responses.
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
-                if fallback_text:
-                    await response.write(_sse_frame(_chunk({"content": fallback_text})))
+                # A reused prior-turn line may be the commentary the client already has.
+                if fallback_text and not (commentary.last and fallback_text.strip() == commentary.last):
+                    await response.write(_sse_frame(_chunk({"content": commentary.answer(fallback_text)})))
             elif not presentation_muted:
                 # Chat chunks can only append: a non-append rewrite follows the streamed text (as in the CLI).
                 tail, appended = _post_stream_transform(result)
