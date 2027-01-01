@@ -146,8 +146,8 @@ THINKING_BETWEEN = [("thinking", "SECRET 1"), TWO_BLOCKS[0], ("thinking", "SECRE
 @pytest.mark.parametrize("dropped", [None, "I'll look.", "I'll look.Read"], ids=["clean", "retry", "retry-mid-block"])
 @pytest.mark.parametrize("blocks", [TWO_BLOCKS, THINKING_BETWEEN], ids=["adjacent", "thinking-between"])
 async def test_several_streamed_text_blocks_are_not_repeated(blocks, dropped):
-    """Blocks stream back to back, but the assembled message puts a newline between them. A dropped
-    attempt leaves its text on the wire ahead of the full retry."""
+    """vc-server-before-tool: blocks stream back to back, but the assembled message puts a newline
+    between them. A dropped attempt leaves its text on the wire ahead of the full retry."""
     def turn(agent):
         if dropped:
             agent._fire_stream_delta(dropped)
@@ -172,6 +172,7 @@ async def test_several_streamed_text_blocks_are_not_repeated(blocks, dropped):
     ("Something else.", "Something else.\n\nI'll look.\nReading  now.\n- a"),
 ], ids=["first-block", "mid-second-block", "ends-in-space", "unrelated"])
 async def test_a_partly_streamed_message_gets_only_its_unsent_rest(streamed, expected):
+    """vc-server-before-tool"""
     def turn(agent):
         agent._fire_stream_delta(streamed)
         agent._emit_interim_assistant_message(_anthropic_message(*TWO_BLOCKS))
@@ -185,6 +186,7 @@ async def test_a_partly_streamed_message_gets_only_its_unsent_rest(streamed, exp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("headers", [{}, OPT_IN], ids=["default", "opted-in"])
 async def test_a_whitespace_only_final_is_sent_as_before(headers):
+    """vc-server-final, vc-server-opt-in"""
     frames, _ = await _post(lambda _agent: {"final_response": " \n"}, headers)
     assert _content(frames) == " \n"
 
@@ -247,8 +249,8 @@ async def test_disconnect_after_commentary_interrupts_the_agent(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("opted_in", [True, False])
 async def test_a_continued_session_under_the_authority_streams_commentary(api, owner, opted_in):
-    """The route clients use with ``X-Hermes-Session-Id``: the turn runs as an admission and the
-    commentary comes back through its observers."""
+    """vc-server-before-tool, vc-server-opt-in: the route clients use with ``X-Hermes-Session-Id``.
+    The turn runs as an admission and the commentary comes back through its observers."""
     from gateway.session_api_turn import wire_api_observers
     from tests.fixtures.storage_seed import seed_session
 

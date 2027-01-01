@@ -16,10 +16,11 @@ import re
 import time
 import uuid
 from contextlib import suppress
+from itertools import islice
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
-from agent.redact import redact_sensitive_text
+from agent.redact_phone_policy import redact_assistant_reply
 from session_rules.api_payloads import history_without_audio
 
 try:
@@ -68,6 +69,39 @@ async def _iter_stream_items(stream_q, agent_task, response):
 _CHAT_NAMED_EVENTS = {"__status__": "hermes.status", "__approval__": "approval.request"}
 
 
+# Where the visible start of a redacted line ends: the masks ``agent.redact`` writes.
+_MASK_RE = re.compile(r"\*{3}|\.{3}|«redacted|\[REDACTED")
+_MAX_BREAK_TRIES = 8  # per line; repetitive text must not stall the event loop
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def _streamed_readings(streamed: str, message: str) -> list[str]:
+    """``streamed`` redacted without whitespace: as it is, then with the line breaks of ``message``.
+
+    Text blocks stream back to back, so a secret or phone number at the edge of one is glued to the
+    next and masks differently, or not at all, than in the stored ``message``. A break goes where the
+    text before it redacts to the stored line. Only for comparing: never sent."""
+    readings = [streamed]
+    lines = [line for line in message.splitlines() if line.strip()]
+    heads = [r"\s*".join(map(re.escape, _MASK_RE.split(line, maxsplit=1)[0].split())) for line in lines]
+    if all(heads):
+        starts = [m.start() for m in re.finditer(heads[0], streamed)]
+        for start in starts[-_MAX_BREAK_TRIES:]:  # the last ones: a retry streams after a cut-off attempt
+            pieces, rest = [streamed[:start]], streamed[start:]
+            for line, head in zip(lines, heads[1:]):
+                cut = next((m.start() for m in islice(re.finditer(head, rest), _MAX_BREAK_TRIES)
+                            if _squash(redact_assistant_reply(rest[:m.start()])) == _squash(line)), None)
+                if cut is None:
+                    break
+                pieces.append(rest[:cut])
+                rest = rest[cut:]
+            readings.append("\n".join([*pieces, rest]))
+    return [_squash(redact_assistant_reply(reading)) for reading in readings]
+
+
 class _ChatCommentary:
     """Places opt-in commentary in a chat stream, where text can only be appended to one message."""
 
@@ -84,11 +118,12 @@ class _ChatCommentary:
         message joins them with a newline. A retry streams the whole text after a cut-off attempt,
         so ``text`` can also be the end of the segment. Compared redacted: deltas stream before the
         assembled message is redacted."""
-        segment, self.segment, self.last = redact_sensitive_text(self.segment), "", text.strip()
-        sent, full = "".join(segment.split()), "".join(self.last.split())
-        if sent.endswith(full):
+        segment, self.segment, self.last = self.segment, "", text.strip()
+        full = _squash(self.last)
+        readings = _streamed_readings(segment, self.last)
+        if any(reading.endswith(full) for reading in readings):
             return ""
-        if sent and full.startswith(sent):
+        if sent := max((reading for reading in readings if full.startswith(reading)), key=len, default=""):
             rest = re.sub(rf"(?:\s*\S){{{len(sent)}}}", "", self.last, count=1)
             # Whitespace the segment ended with is already on the wire.
             gap, trailing = len(rest) - len(rest.lstrip()), len(segment) - len(segment.rstrip())
