@@ -1,8 +1,18 @@
-# Running the file probes
+# Test scripts
 
-We wrote these quick test scripts to compare single-line reads, redaction and follow-up cost. We're sharing them so you can try your own examples. They don't include the export trial or the [two-file check](../results/reads.md).
+These are quick test scripts, shared so you can try your own examples. They aren't proposed as code to merge.
 
-Copy this directory outside the checkout. Use a disposable Linux environment with no credentials or personal files, Python 3.14 and the dependencies for the Hermes checkout you're testing. From that checkout's root, set `PROBES` to the absolute path of the copied directory. Run the first command on each [tested revision](../README.md). Run the remaining three on upstream `dbf11c33` only.
+| Script | What it checks | Run on | Results |
+|---|---|---|---|
+| [`read_line.py`](read_line.py) | Reading single long lines to the end | Both [tested revisions](../README.md#tested-revisions) | [Read counts](../results/reads.md) |
+| [`boundaries.py`](boundaries.py) | Piece-by-piece against whole-file redaction | Upstream `dbf11c33` | [Redaction](../results/boundaries.md) |
+| [`cost.py`](cost.py) | Follow-up time and peak memory | Upstream `dbf11c33` | [Timing and memory](../results/cost.md) |
+
+The reading-copy export and the two-file size check have no script here.
+
+## Running them
+
+Use a disposable Linux environment with no credentials or personal files, Python 3.14 and your Hermes checkout's dependencies. Copy this directory outside the checkout, set `PROBES` to its absolute path, and run from the checkout root:
 
 ```sh
 PYTHONPATH=. python "$PROBES/read_line.py"
@@ -11,6 +21,6 @@ PYTHONPATH=. python "$PROBES/cost.py" large whole
 PYTHONPATH=. python "$PROBES/cost.py" large stream
 ```
 
-`read_line.py` sets `HERMES_NATIVE_FILE_READ=1`. For the other timing inputs, replace `large` in both commands with `talk`, `mixed`, `one` or `many`.
+For other timing inputs, replace `large` with `talk`, `mixed`, `one` or `many`.
 
-Each command prints one run. We calculated token counts and summary statistics separately. Those calculations aren't included. We changed the scripts to use fresh temporary directories and cleaned up formatting for sharing. We haven't run these copies. For timings closer to ours, point `TMPDIR` at memory-backed storage.
+Each command does one run. Token counts and summary statistics were calculated separately and aren't part of the scripts. For sharing, we switched the scripts to fresh temporary directories and tidied the formatting; these copies haven't been run. For timings closer to ours, point `TMPDIR` at memory-backed storage.
