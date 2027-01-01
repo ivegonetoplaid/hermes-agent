@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# test-bed/quick --base REF: mutation on the can't-fail spots in files changed
-# since REF, plus the tests and checks in test-bed/config.
-# Exit 0 green, 1 a can't-fail survivor or a failing check, 2 could not run.
+# test-bed/quick --base REF: every carried test and each check in test-bed/config.
+# No mutation: only test-bed/full shows that the tests catch planted bugs.
+# merge-gate and fleet-update pass --base; it does not narrow what runs.
+# Exit 0 green, 1 a failing test or check, 2 could not run.
 python3 -I "$(dirname "$0")/testbed.py" quick "$@"
 case $? in 0) exit 0 ;; 10) exit 1 ;; *) exit 2 ;; esac

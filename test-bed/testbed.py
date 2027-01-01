@@ -8,7 +8,10 @@ commit of each patch (and the PR body's, with --body-file), spots tied to the pa
 the functions each spot's `Where:` line names. Everything runs in a scratch copy, so
 the repo itself is never written.
 
-Exit status: 0 green, 10 a can't-fail survivor or a failing check, 2 could not
+`quick` runs the tests and checks. `full` also mutates, and only `full` shows that the
+tests catch planted bugs.
+
+Exit status: 0 green, 10 a failing check or (full) a can't-fail survivor, 2 could not
 run. The wrappers map 10 to 1 and every other non-zero status to 2, so a crash
 here (Python exits 1) still reads as "could not run", never as a verdict.
 
@@ -426,11 +429,6 @@ def body_trailers(repo: Path, body: str) -> dict[str, str]:
     return found
 
 
-def changed_files(repo: Path, base: str) -> set[str]:
-    merge_base = git(repo, "merge-base", base, "HEAD").strip()
-    return set(git(repo, "diff", "--name-only", merge_base).split("\n")) - {""}
-
-
 # ---------------------------------------------------------------- environment and scratch tree
 
 
@@ -775,7 +773,9 @@ def run_mutmut(tree: Path, config: Config, plan: Plan, targets: list[Target], te
         + f"only_mutate = {json.dumps(files)}\nalso_copy = {json.dumps(entries)}\n"
         + f"pytest_add_cli_args_test_selection = {json.dumps(tests)}\n"
         + 'pytest_add_cli_args = ["-p", "no:cacheprovider", "-q"]\n'
-        + f"max_children = {config.concurrency}\n",
+        + f"max_children = {config.concurrency}\n"
+        # The default forks after the tests have started the SQLite thread pool, and the child deadlocks.
+        + 'process_isolation = "forkserver"\n',
         "utf-8",
     )
     mutmut = mutmut_argv(plan.env)
@@ -971,25 +971,10 @@ def prepare(repo: Path, home: Path, strict: bool, body: str = "") -> tuple[Confi
     return config, plan, read_explained(bed / "explained.md", repo=repo)
 
 
-def quick(repo: Path, base: str, home: Path, body: str = "") -> int:
-    config, plan, explained = prepare(repo, home, strict=False, body=body)
-    touched = changed_files(repo, base)
-    if not run_checks(repo, config, plan):
-        return VERDICT
-    hit = [
-        Spot(s.name, s.patch, tuple(t for t in s.targets if t.file in touched), s.check_tests)
-        for s in plan.spots
-        if any(t.file in touched for t in s.targets)
-    ]
-    if not hit:
-        print(f"test bed: no can't-fail spot in the files changed since {base}")
-        return GREEN
-    print("spots: " + ", ".join(s.name for s in hit))
-    targets = [t for s in hit for t in s.targets]
-    survivors, _ = classify(repo, plan, mutate(repo, config, plan, hit), targets, explained)
-    blocking = [s for s in survivors if not s.explained]
-    print(f"test bed quick: {len(blocking)} unexplained can't-fail survivor(s)")
-    return VERDICT if blocking else GREEN
+def quick(repo: Path, home: Path, body: str = "") -> int:
+    """Every carried test and check, no mutation: only `full` shows that the tests catch planted bugs."""
+    config, plan, _ = prepare(repo, home, strict=False, body=body)
+    return GREEN if run_checks(repo, config, plan) else VERDICT
 
 
 def full(repo: Path, state: Path, home: Path) -> int:
@@ -1034,7 +1019,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="test-bed")
     commands = parser.add_subparsers(dest="command", required=True)
     quick_args = commands.add_parser("quick")
-    quick_args.add_argument("--base", required=True)
+    quick_args.add_argument("--base", required=True, help="passed by merge-gate and fleet-update; "
+                            "every carried test runs, whatever changed since it")
     quick_args.add_argument("--body-file", help="the PR body or squash message; its trailer block adds to "
                             "the patch it names (default: $MERGE_GATE_MESSAGE_FILE, when set)")
     commands.add_parser("full")
@@ -1046,7 +1032,7 @@ def main(argv: list[str]) -> int:
         with tempfile.TemporaryDirectory(prefix="test-bed-home-") as home:
             if args.command == "quick":
                 body = squash_message(args.body_file)
-                return quick(repo, args.base, Path(home), body)
+                return quick(repo, Path(home), body)
             return full(repo, state, Path(home))
     except CannotRun as problem:
         print(f"test bed NOT RUN: {problem}", file=sys.stderr)

@@ -21,8 +21,8 @@ Hermes; nothing here mutates code no carried patch changes.
 
 ## Run it
 
-- `test-bed/quick --base <ref>`: each change. Runs every carried patch's `Carried-tests`, the bed's own tests and each `check` line. Then it mutates the functions named by the spots whose files changed since `<ref>`, running only that spot's patch `Carried-tests` plus the bed tests its `Check:` names. Exit 0 green, 1 survivor or failing check, 2 could not run.
-- `test-bed/full`: before a release. Same, for every spot, and writes the result JSON the `release` gate reads. It refuses (NOT RUN) when a spot names a patch the branch does not carry.
+- `test-bed/quick --base <ref>`: each change. Runs every carried patch's `Carried-tests`, the bed's own tests and each `check` line, and mutates nothing. A green quick says the tests pass, not that they would catch a bug. merge-gate and fleet-update pass `--base`; it does not narrow what runs. Exit 0 green, 1 failing test or check, 2 could not run.
+- `test-bed/full`: on demand, and before a release. Runs the same checks, then mutates the functions every spot names, running only that spot's patch `Carried-tests` plus the bed tests its `Check:` names, and writes the result JSON the `release` gate reads. Only full shows that the tests catch planted bugs. It refuses (NOT RUN) when a spot names a patch the branch does not carry. mutmut runs with `process_isolation = "forkserver"`, because its default forks after the tests have started a SQLite thread pool and the child hangs.
 
 Both need the checkout's dev environment (`scripts/run-in-hermes-env` must work). A checkout with `apps/desktop/node_modules` lends it to the scratch tree; one without (merge-gate's fresh worktree) gets config's `js-install` (`pnpm install --offline --frozen-lockfile --ignore-scripts --filter 'hermes...'`) run in the scratch tree, from the branch's own lockfile and the local pnpm store, never another checkout's node_modules. Never run `pnpm install` without `--ignore-scripts` in a worktree: its lifecycle scripts install git hooks into the shared `.git/hooks`.
 
