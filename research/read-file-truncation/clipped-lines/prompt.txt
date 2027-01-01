@@ -1,0 +1,1 @@
+Read /work/notes.txt and list every action item in it, with who is responsible.

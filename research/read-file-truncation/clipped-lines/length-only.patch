@@ -1,0 +1,119 @@
+--- a/tools/builtin/files/models.py
++++ b/tools/builtin/files/models.py
+@@ -23,6 +23,8 @@
+     file_size: int = 0
+     truncated: bool = False
+     truncated_lines: Optional[bool] = None
++    # Characters in each clamped line, by line number; None for a line too long to be read whole.
++    clipped_lines: Optional[dict[int, Optional[int]]] = None
+     hint: Optional[str] = None
+     is_binary: bool = False
+     is_image: bool = False
+--- a/tools/builtin/files/operations.py
++++ b/tools/builtin/files/operations.py
+@@ -741,7 +741,7 @@
+         return ShellFileOperations._numbered_page(content, start_line)[0]
+ 
+     @staticmethod
+-    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
++    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None) -> tuple[str, dict]:
+         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
+         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
+         A/B, while dropping numbers regressed line-referencing."""
+@@ -755,19 +755,20 @@
+ 
+     @staticmethod
+     def _number_lines(lines: list[str], start_line: int,
+-                      cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
++                      cut_lines: Optional[dict[int, str]] = None) -> tuple[str, dict]:
+         """Number a private page list in place, retaining even the last selected blank row. *cut_lines*
+-        collects what followed each clamped line, so the caller can find a secret the clamp split."""
++        collects what followed each clamped line, so the caller can find a secret the clamp split.
++        Returns the page and the length of each clamped line."""
+         max_line_length = _results.get_max_line_length()
+-        truncated = False
++        clipped: dict[int, Optional[int]] = {}
+         for index, line in enumerate(lines):
+             if len(line) > max_line_length:
+                 if cut_lines is not None:
+                     cut_lines[index + start_line] = line[max_line_length:max_line_length + CONTEXT_CHARS]
++                clipped[index + start_line] = len(line)
+                 line = line[:max_line_length] + CUT_LINE_MARK
+-                truncated = True
+             lines[index] = f"{index + start_line}|{line}"
+-        return '\n'.join(lines), truncated
++        return '\n'.join(lines), clipped
+ 
+     def _expand_path(self, path: str) -> str:
+         return self.shell.expand_path(path)
+@@ -999,12 +1000,12 @@
+                 f"Use offset={end_line + 1} to continue reading "
+                 f"(showing {offset}-{end_line} of {total_lines} lines)")
+         cut_lines: dict[int, str] = {}
+-        numbered, truncated_lines = self._number_lines(page_lines, offset, cut_lines)
++        numbered, clipped = self._number_lines(page_lines, offset, cut_lines)
+         return PageResult(
+             _cut_lines=cut_lines,
+             content=numbered, total_lines=total_lines,
+             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
+-            truncated_lines=True if truncated_lines else None)
++            truncated_lines=True if clipped else None, clipped_lines=clipped or None)
+ 
+     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
+         """Read a file with pagination, binary detection, and line numbers.
+@@ -1378,12 +1379,17 @@
+                 content="", total_lines=total_lines, file_size=file_size,
+                 hint=past_eof_note(offset, total_lines))
+         cut_lines: dict[int, str] = {}
+-        numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
++        numbered, clipped = self._numbered_page(read_output, offset, cut_lines)
++        # Every read keeps only the start of a very long line; one that fills that room has an unknown length.
++        # (less 6 bytes: a stripped BOM and a character split by the cut)
++        room = 4 * _results.get_max_line_length() + 1 + CONTEXT_CHARS - 6
++        rows = read_output.split("\n")
++        clipped.update({n: None for n in clipped if len(rows[n - offset].encode("utf-8", "replace")) >= room})
+         return PageResult(
+             _cut_lines=cut_lines,
+             content=numbered, total_lines=total_lines,
+             file_size=file_size, truncated=truncated, hint=hint,
+-            truncated_lines=True if truncated_lines else None)
++            truncated_lines=True if clipped else None, clipped_lines=clipped or None)
+ 
+     def _unicode_variant_match(self, path: str) -> Optional[str]:
+         """On-disk spelling of a file whose name is unicode-equivalent to ``path``
+--- a/tools/builtin/files/tool.py
++++ b/tools/builtin/files/tool.py
+@@ -137,9 +137,15 @@
+     # A newline exactly at the boundary means the first line fit in full.
+     if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
+         result_dict["truncated_lines"] = True
++        row = content.split("\n", 1)[0]
++        result_dict["clipped_lines"] = {offset: len(row) - len(f"{offset}|")} | (result_dict.get("clipped_lines") or {})
+         result_dict["hint"] += (
+             " Note: the first line alone exceeded the budget and was "
+             "clamped mid-line; its remainder is not retrievable via offset.")
++    if clipped := result_dict.get("clipped_lines"):  # only lines on this page
++        result_dict["clipped_lines"] = {n: size for n, size in clipped.items() if n < next_offset}
++        if not result_dict["clipped_lines"]:
++            del result_dict["clipped_lines"]
+     return trimmed
+ 
+ 
+@@ -565,6 +571,7 @@
+         "extracted_document": True}
+     if truncated_lines:  # clipped rows are not recoverable by paging; say so like the plain read path
+         result_dict["truncated_lines"] = True
++        result_dict["clipped_lines"] = truncated_lines
+     if wrapped:  # the archive file itself is byte-exact; only this view splits its long lines
+         result_dict["long_lines_wrapped_at"] = wrap_width
+     if result_dict["truncated"]:
+@@ -861,6 +868,9 @@
+         cr = "\r" if i < len(original) and original[i].endswith("\r") else ""
+         rows.append(f"{offset + i}|{line[:end]}{CUT_LINE_MARK if end < len(line) else cr}")
+     content = "\n".join(rows)
++    fields.pop("clipped_lines", None)
++    if clipped := {offset + i: len(line) for i, (line, end) in enumerate(zip(lines, ends)) if end < len(line)}:
++        fields["clipped_lines"] = clipped
+     if len(content) > max_chars and not is_programmatic_read():
+         content = _apply_char_budget(fields, content, offset, result.total_lines, max_chars)
+     result.content = fields["content"] = content
