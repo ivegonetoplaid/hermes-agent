@@ -5,6 +5,7 @@ but the ``read_file`` handler, which a test can hold open. Promises: ``docs/spec
 """
 import asyncio
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -16,12 +17,14 @@ import tools.builtin.files.tool
 from hermes_constants import get_hermes_home
 from tests.fakes.providers import anthropic_messages as anthropic
 from tests.fakes.providers import openai_responses as openai
+from tests.fixtures.storage_read import transcript_rows
 from tests.gateway.test_api_server import _create_app, _make_adapter
 from tests.gateway.test_chat_completions_commentary import _content, _frames
 from tools.registry import registry
 
 OPT_IN = {"X-Hermes-Stream-Commentary": "1"}
 KEY = "test-commentary-key-long-enough"
+SESSION = "commentary-session"
 LINE, ANSWER = "Let me check.", "It says hello."
 CREDENTIAL = "sk-proj-" + "a1B2c3D4" * 5
 
@@ -107,7 +110,7 @@ def _script(server, *steps):
 async def _chat(headers, tool=None):
     """One turn -> (its frames, what the client had read when the held tool was running)."""
     adapter, early, text = _make_adapter(api_key=KEY), None, ""
-    headers = {"Authorization": f"Bearer {KEY}", "X-Hermes-Session-Id": "commentary-session", **headers}
+    headers = {"Authorization": f"Bearer {KEY}", "X-Hermes-Session-Id": SESSION, **headers}
     body = {"model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "what does it say"}]}
     async with TestClient(TestServer(_create_app(adapter))) as cli:
         resp = await cli.post("/v1/chat/completions", json=body, headers=headers)
@@ -191,3 +194,44 @@ async def test_streamed_text_is_not_repeated(servers, tool):
     default, opted_in = sent
     assert opted_in == default
     assert opted_in.count("Trying") == opted_in.count("Reading") == 1
+
+
+def _stable(value):
+    """``value`` without what differs between any two runs: times and generated ids."""
+    if isinstance(value, dict):
+        return {k: _stable(v) for k, v in value.items() if k not in ("timestamp", "created_at", "prompt_cache_key")}
+    if isinstance(value, list):
+        return [_stable(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"\b[0-9a-f]{32}\b", "uid", re.sub(r"\b(msg|fc|call|toolu)_\w+", r"\1_id", value))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+async def test_stored_history_is_the_same_with_and_without_the_header(provider, servers, tool, tmp_path, monkeypatch):
+    """vc-server-history: a tool turn, then a second turn that replays it from the store."""
+    tool.release.set()
+    server, runs = servers[provider], []
+    for name, headers in (("off", {}), ("on", OPT_IN)):
+        home = tmp_path / name
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr("gateway.run._hermes_home", home)
+        _configure(servers, provider)
+        server.requests.clear()
+        _script(server, _call(provider, LINE), _answer(provider), _answer(provider))
+        await _chat(headers)
+        await _chat(headers)
+        rows = transcript_rows(await _make_adapter(api_key=KEY)._ensure_store_async(), SESSION)
+        sent = [r["body"]["messages" if provider == "anthropic" else "input"]
+                for r in server.requests if r["kind"] == "main"]
+        assert len(sent) == 3
+        runs.append((_stable(rows), _stable(sent)))
+    (rows_off, sent_off), (rows_on, sent_on) = runs
+    assert rows_on == rows_off
+    assert sent_on == sent_off
+    assert LINE in json.dumps(rows_on) and LINE in json.dumps(sent_on[-1])
+    if provider == "openai":
+        assert [i["phase"] for i in sent_on[-1] if i.get("phase") in ("commentary", "final_answer")] == [
+            "commentary", "final_answer"]
