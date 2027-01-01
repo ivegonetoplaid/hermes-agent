@@ -162,19 +162,25 @@ async def test_words_arrive_once_while_the_tool_is_still_running(provider, serve
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("primary", "fallback"), [PROVIDERS, PROVIDERS[::-1]],
-                         ids=["anthropic-to-openai", "openai-to-anthropic"])
-async def test_the_fallback_provider_keeps_the_promise(primary, fallback, servers, tool):
-    """vc-server-fallback"""
+@pytest.mark.parametrize(("primary", "fallback", "before"), [
+    (*PROVIDERS, ()), (*PROVIDERS[::-1], ()), (*PROVIDERS, (LINE,)),
+], ids=["anthropic-to-openai", "openai-to-anthropic", "anthropic-to-openai-after-a-tool"])
+async def test_the_fallback_provider_keeps_the_promise(primary, fallback, before, servers, tool):
+    """vc-server-fallback, vc-server-before-tool: a line that starts with the words said ``before``
+    an earlier tool is still a new line, so it arrives whole."""
+    line = " ".join([*before, LINE])
     _configure(servers, primary, fallback)
-    servers[primary]._responder = lambda _request: _failure(primary)
-    _script(servers[fallback], _call(fallback, LINE), _answer(fallback))
+    said = [_call(primary, text) for text in before]
+    servers[primary]._responder = lambda _request: said.pop(0) if said else _failure(primary)
+    _script(servers[fallback], _call(fallback, line), _answer(fallback))
     frames, _, early = await _chat(OPT_IN, "what does it say", tool=tool)
     assert servers[primary].main_requests(), "the first provider was never asked"
     assert len(servers[fallback].main_requests()) == 2
     assert _spoken(early) == [("content", LINE), ("tool", "running")]
-    assert _spoken(frames) == [("content", LINE), ("tool", "running"), ("tool", "completed"),
-                               ("content", "\n\n" + ANSWER)]
+    assert _spoken(frames) == [
+        *(item for text in before for item in (("content", text), ("tool", "running"), ("tool", "completed"))),
+        ("content", "\n\n" + line if before else line), ("tool", "running"), ("tool", "completed"),
+        ("content", "\n\n" + ANSWER)]
 
 
 HIDDEN = {
@@ -209,15 +215,22 @@ async def test_openai_secrets_are_redacted_and_the_placeholder_is_dropped(server
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", [f"Trying {CREDENTIAL} now.", "(empty)"], ids=["secret", "placeholder"])
-async def test_anthropic_text_the_stream_already_carried_gains_nothing(text, servers, tool):
+@pytest.mark.parametrize("texts", [
+    [f"Trying {CREDENTIAL} now."], ["(empty)"], [f"Trying {CREDENTIAL}", "Reading now."],
+    ["Calling +15551234567", "890 items to read."],
+], ids=["secret", "placeholder", "secret-at-block-edge", "phone-at-block-edge"])
+async def test_anthropic_text_the_stream_already_carried_gains_nothing(texts, servers, tool):
     """vc-server-before-tool, vc-server-public-only: Anthropic text streams with or without the header,
     and the stored message is redacted, so the two differ. The line must not be sent a second time."""
     tool.release.set()
     _configure(servers, "anthropic")
-    _script(servers["anthropic"], _call("anthropic", text), _answer("anthropic"))
-    opted_in = _content((await _chat(OPT_IN, "what does it say"))[0])
-    assert opted_in.count(text.split()[0]) == 1
+    sent = []
+    for headers in ({}, OPT_IN):
+        _script(servers["anthropic"], _call("anthropic", *texts), _answer("anthropic"))
+        sent.append(_content((await _chat(headers, "what does it say"))[0]))
+    default, opted_in = sent
+    assert opted_in == default
+    assert opted_in.count(texts[0].split()[0]) == 1
     assert opted_in.endswith(f"\n\n{ANSWER}")
 
 
