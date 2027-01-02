@@ -8,7 +8,10 @@ commit of each patch (and the PR body's, with --body-file), spots tied to the pa
 the functions each spot's `Where:` line names. Everything runs in a scratch copy, so
 the repo itself is never written.
 
-Exit status: 0 green, 10 a can't-fail survivor or a failing check, 2 could not
+`quick` runs the tests and checks. `full` also mutates, and only `full` shows that the
+tests catch planted bugs.
+
+Exit status: 0 green, 10 a failing check or (full) a can't-fail survivor, 2 could not
 run. The wrappers map 10 to 1 and every other non-zero status to 2, so a crash
 here (Python exits 1) still reads as "could not run", never as a verdict.
 
@@ -30,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 GREEN, VERDICT, NOT_RUN = 0, 10, 2
@@ -47,6 +50,8 @@ MUTMUT_NO_TEST_STOP = "could not find any test case for any mutant"
 MUTMUT_NO_MATCH = "test-bed-generate-only"
 MUTMUT_SKIP_COPY = {".git", "mutants", "node_modules", "apps", "website", "assets", "test-bed"}
 DEFAULT_TOOLS = Path.home() / ".local/share/test-bed/hermes-agent"
+# Seconds before a hung child stops the bed; both sit far above a normal run.
+LOOKUP_TIMEOUT, RUN_TIMEOUT = 600, 6 * 3600
 
 
 class CannotRun(Exception):
@@ -139,7 +144,7 @@ class Plan:
             commits = set().union(*(p.commits for p in self.patches.values()))
             out = git(repo, "blame", "--porcelain", "HEAD", "--", file)
             lines = set()
-            for header in re.finditer(r"^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$", out, re.M):
+            for header in re.finditer(r"^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$", out, re.MULTILINE):
                 if header.group(1) in commits:
                     lines.add(int(header.group(2)))
             self.blame[file] = lines
@@ -318,7 +323,7 @@ def parse_explained(text, evidence_reader):
     for heading, bodies in sections.items():
         for lines in bodies:
             # Joint fields must never double as a legacy explanation.
-            if any(re.match(r"\s*(Builder|Reviewer|Evidence)\s*:", line, re.I) for line in lines):
+            if any(re.match(r"\s*(Builder|Reviewer|Evidence)\s*:", line, re.IGNORECASE) for line in lines):
                 valid = len(bodies) == 1 and joint(heading, lines)
             else:
                 valid = david(lines)
@@ -345,7 +350,7 @@ def read_explained(path: Path, *, repo: Path | None = None) -> set[str]:
             if not entry.startswith(("100644 blob ", "100755 blob ")):
                 return None
             blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", entry.split()[2]],
-                                  capture_output=True)
+                                  capture_output=True, check=False)
             if blob.returncode or blob.stdout != data:
                 return None
         return data
@@ -357,7 +362,8 @@ def read_explained(path: Path, *, repo: Path | None = None) -> set[str]:
 
 
 def git(repo: Path, *args: str) -> str:
-    run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False,
+                         timeout=LOOKUP_TIMEOUT)
     if run.returncode != 0:
         raise CannotRun(f"git {' '.join(args)} failed: {run.stderr.strip()}")
     return run.stdout
@@ -366,7 +372,7 @@ def git(repo: Path, *args: str) -> str:
 def patches_base(repo: Path) -> str:
     """The release commit on PATCHES.md's `Base: <tag> <sha>` line."""
     log = repo / "PATCHES.md"
-    match = log.is_file() and re.search(r"^Base: \S+ ([0-9a-f]{40})$", log.read_text("utf-8"), re.M)
+    match = log.is_file() and re.search(r"^Base: \S+ ([0-9a-f]{40})$", log.read_text("utf-8"), re.MULTILINE)
     if not match:
         raise CannotRun("PATCHES.md has no 'Base: <tag> <commit>' line")
     return match.group(1)
@@ -413,7 +419,7 @@ def body_trailers(repo: Path, body: str) -> dict[str, str]:
     if not body.strip():
         return {}
     run = subprocess.run(["git", "-C", str(repo), "interpret-trailers", "--parse", "--unfold"],
-                         input=body, capture_output=True, text=True)
+                         input=body, capture_output=True, text=True, check=False)
     if run.returncode != 0:
         raise CannotRun(f"git interpret-trailers failed: {run.stderr.strip()}")
     found: dict[str, str] = {}
@@ -421,11 +427,6 @@ def body_trailers(repo: Path, body: str) -> dict[str, str]:
         key, _, value = line.partition(":")
         found[key.strip()] = " ".join(filter(None, [found.get(key.strip(), ""), value.strip()]))
     return found
-
-
-def changed_files(repo: Path, base: str) -> set[str]:
-    merge_base = git(repo, "merge-base", base, "HEAD").strip()
-    return set(git(repo, "diff", "--name-only", merge_base).split("\n")) - {""}
 
 
 # ---------------------------------------------------------------- environment and scratch tree
@@ -437,7 +438,7 @@ def capture_env(repo: Path, config: Config, home: Path) -> dict[str, str]:
     env = dict(os.environ)
     if config.env:
         argv = [*shlex.split(config.env), "env", "-0"]
-        run = subprocess.run(argv, cwd=repo, capture_output=True, text=True)
+        run = subprocess.run(argv, cwd=repo, capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT)
         if run.returncode != 0:
             raise CannotRun(f"`{config.env}` failed (exit {run.returncode}): {run.stderr[-1500:]}")
         env = dict(item.split("=", 1) for item in run.stdout.split("\0") if "=" in item)
@@ -459,7 +460,7 @@ def tools_dir() -> Path:
 
 def shell(command: str, cwd: Path, env: dict[str, str]) -> int:
     print(f"$ {command}", flush=True)
-    return subprocess.run(["bash", "-c", command], cwd=cwd, env=env).returncode
+    return subprocess.run(["bash", "-c", command], cwd=cwd, env=env, check=False, timeout=RUN_TIMEOUT).returncode
 
 
 def scratch_copy(repo: Path, dest: Path, config: Config, plan: Plan) -> None:
@@ -562,7 +563,7 @@ def js_span(source: str, name: str) -> tuple[int, int] | None:
         rf"\b{n}\s*[:=]\s*(async\s+)?(function\b|\(|[A-Za-z_$][\w$]*\s*=>)",
         rf"^[ \t]*((async|static|public|private|protected|get|set)\s+)*{n}\s*[<(]",
     )
-    match = next((m for m in (re.search(h, source, re.M) for h in heads) if m), None)
+    match = next((m for m in (re.search(h, source, re.MULTILINE) for h in heads) if m), None)
     if not match:
         return None
     start = match.end() - 1 if source[match.end() - 1] in "(<" else match.end()
@@ -703,7 +704,8 @@ def run_stryker(tree: Path, config: Config, plan: Plan, targets: list[Target], t
     }
     (root / STRYKER_CONFIG).write_text(json.dumps(settings), "utf-8")
     stryker = tools_dir() / "js/node_modules/.bin/stryker"
-    code = subprocess.run([str(stryker), "run", STRYKER_CONFIG], cwd=root, env=plan.env).returncode
+    code = subprocess.run([str(stryker), "run", STRYKER_CONFIG], cwd=root, env=plan.env, check=False,
+                          timeout=RUN_TIMEOUT).returncode
     report = root / STRYKER_REPORT
     if code != 0 or not report.is_file():
         raise CannotRun(f"StrykerJS stopped before reporting (exit {code})")
@@ -771,11 +773,14 @@ def run_mutmut(tree: Path, config: Config, plan: Plan, targets: list[Target], te
         + f"only_mutate = {json.dumps(files)}\nalso_copy = {json.dumps(entries)}\n"
         + f"pytest_add_cli_args_test_selection = {json.dumps(tests)}\n"
         + 'pytest_add_cli_args = ["-p", "no:cacheprovider", "-q"]\n'
-        + f"max_children = {config.concurrency}\n",
+        + f"max_children = {config.concurrency}\n"
+        # The default forks after the tests have started the SQLite thread pool, and the child deadlocks.
+        + 'process_isolation = "forkserver"\n',
         "utf-8",
     )
     mutmut = mutmut_argv(plan.env)
-    subprocess.run([*mutmut, "run", MUTMUT_NO_MATCH], cwd=tree, capture_output=True, env=plan.env)
+    subprocess.run([*mutmut, "run", MUTMUT_NO_MATCH], cwd=tree, capture_output=True, env=plan.env, check=False,
+                   timeout=RUN_TIMEOUT)
     names = {f: [n for n in mutmut_meta(tree, f) if wanted_function(wanted, f, mutmut_function(n))] for f in files}
     chosen = [n for per_file in names.values() for n in per_file]
     empty = [
@@ -785,7 +790,8 @@ def run_mutmut(tree: Path, config: Config, plan: Plan, targets: list[Target], te
     ]
     if empty:
         raise CannotRun(f"mutmut made no mutants for {', '.join(empty)}; a spot that mutates nothing proves nothing")
-    run = subprocess.run([*mutmut, "run", *chosen], cwd=tree, capture_output=True, text=True, env=plan.env)
+    run = subprocess.run([*mutmut, "run", *chosen], cwd=tree, capture_output=True, text=True, env=plan.env, check=False,
+                         timeout=RUN_TIMEOUT)
     print(run.stdout[-3000:])
     no_test = run.returncode != 0 and MUTMUT_NO_TEST_STOP in run.stdout + run.stderr
     if run.returncode != 0 and not no_test:
@@ -837,7 +843,8 @@ def mutmut_argv(env: dict[str, str]) -> list[str]:
 
 def mutmut_diff(mutmut: list[str], tree: Path, name: str, env: dict[str, str]) -> str:
     """`mutmut show`: a unified diff of the function's source, line 1 being its `def` line."""
-    return subprocess.run([*mutmut, "show", name], cwd=tree, capture_output=True, text=True, env=env).stdout
+    return subprocess.run([*mutmut, "show", name], cwd=tree, capture_output=True, text=True, env=env, check=False,
+                          timeout=LOOKUP_TIMEOUT).stdout
 
 
 def mutant_offset(diff: str) -> int:
@@ -964,25 +971,10 @@ def prepare(repo: Path, home: Path, strict: bool, body: str = "") -> tuple[Confi
     return config, plan, read_explained(bed / "explained.md", repo=repo)
 
 
-def quick(repo: Path, base: str, home: Path, body: str = "") -> int:
-    config, plan, explained = prepare(repo, home, strict=False, body=body)
-    touched = changed_files(repo, base)
-    if not run_checks(repo, config, plan):
-        return VERDICT
-    hit = [
-        Spot(s.name, s.patch, tuple(t for t in s.targets if t.file in touched), s.check_tests)
-        for s in plan.spots
-        if any(t.file in touched for t in s.targets)
-    ]
-    if not hit:
-        print(f"test bed: no can't-fail spot in the files changed since {base}")
-        return GREEN
-    print("spots: " + ", ".join(s.name for s in hit))
-    targets = [t for s in hit for t in s.targets]
-    survivors, _ = classify(repo, plan, mutate(repo, config, plan, hit), targets, explained)
-    blocking = [s for s in survivors if not s.explained]
-    print(f"test bed quick: {len(blocking)} unexplained can't-fail survivor(s)")
-    return VERDICT if blocking else GREEN
+def quick(repo: Path, home: Path, body: str = "") -> int:
+    """Every carried test and check, no mutation: only `full` shows that the tests catch planted bugs."""
+    config, plan, _ = prepare(repo, home, strict=False, body=body)
+    return GREEN if run_checks(repo, config, plan) else VERDICT
 
 
 def full(repo: Path, state: Path, home: Path) -> int:
@@ -1002,7 +994,7 @@ def full(repo: Path, state: Path, home: Path) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "head": head,
-        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "status": "pass" if passed else "fail",
         "cant_fail_survivors": [{"spot": s.spot, "mutant": s.mutant, "explained": s.explained} for s in survivors],
         "other_survivors": other,
@@ -1027,7 +1019,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="test-bed")
     commands = parser.add_subparsers(dest="command", required=True)
     quick_args = commands.add_parser("quick")
-    quick_args.add_argument("--base", required=True)
+    quick_args.add_argument("--base", required=True, help="passed by merge-gate and fleet-update; "
+                            "every carried test runs, whatever changed since it")
     quick_args.add_argument("--body-file", help="the PR body or squash message; its trailer block adds to "
                             "the patch it names (default: $MERGE_GATE_MESSAGE_FILE, when set)")
     commands.add_parser("full")
@@ -1039,7 +1032,7 @@ def main(argv: list[str]) -> int:
         with tempfile.TemporaryDirectory(prefix="test-bed-home-") as home:
             if args.command == "quick":
                 body = squash_message(args.body_file)
-                return quick(repo, args.base, Path(home), body)
+                return quick(repo, Path(home), body)
             return full(repo, state, Path(home))
     except CannotRun as problem:
         print(f"test bed NOT RUN: {problem}", file=sys.stderr)

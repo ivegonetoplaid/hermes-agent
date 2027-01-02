@@ -60,3 +60,11 @@ Harm: a cooling provider makes a search wait, skips an allowed fallback, uses a 
 Where: plugins/web/keyless_mcp.py, search_with_failover(); tools/web_tools_rescue.py, _rescue_search(); agent/web_search_backoff.py, add_retry_time(); agent/web_search_backoff.py, format_retry()
 Check: tests/tools/test_web_search_backoff.py (no sleep in any search, ring order, every route cooling, mixed failures, Brave with the rescue on and off) and tests/tools/test_web_keyless_rescue.py (the rescue's own annotations, the failover line names search or extraction). mutmut.
 Approved-by: pending
+
+## chat-stream-commentary-once-before-tool
+Patch: chat-stream-commentary
+Promise: vc-server-before-tool in docs/spec/voice-commentary.md
+Harm: a voice client that asked for commentary hears a line twice, hears only the end of it, or hears nothing until the tool has finished. A repeat can come from a secret or phone number at the edge of a text block, and a cut line from a provider fallback after a tool.
+Where: gateway/platforms/api_server_openai_routes.py, _streamed_readings(); gateway/platforms/api_server_openai_routes.py, _ChatCommentary.interim(); gateway/platforms/api_server_openai_routes.py, OpenAICompatRoutesMixin._write_sse_chat_completion()
+Check: tests/gateway/test_chat_completions_commentary_providers.py (real agent and provider parsing: each provider with the tool held open, a fallback after a tool, text blocks with a secret at the edge compared with the header off and on, and stored history compared the same way) and tests/gateway/test_chat_completions_commentary.py (a continued session under the session authority, header on and off). mutmut.
+Approved-by: pending
